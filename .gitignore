@@ -15,6 +15,9 @@ build/
 .tmp-*
 .DS_Store
 
+# Tests are kept local only
+tests/
+
 # Test artifacts
 coverage/
 playwright-report/
