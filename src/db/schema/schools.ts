@@ -7,6 +7,7 @@ import {
   timestamp,
   uniqueIndex,
   uuid,
+  varchar,
 } from 'drizzle-orm/pg-core';
 import { schoolStatusEnum } from './enums.js';
 
@@ -33,6 +34,8 @@ export const schools = pgTable(
     name: text('name').notNull(),
     slug: text('slug').notNull(),
     motto: text('motto'),
+    /** Optional display-only identity label; not a branch management entity. */
+    branchName: varchar('branch_name', { length: 120 }),
     logoKey: text('logo_key'),
     logoDataUrl: text('logo_data_url'),
     trustName: text('trust_name'),

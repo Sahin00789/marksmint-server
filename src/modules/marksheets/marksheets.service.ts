@@ -82,6 +82,7 @@ function previewFromSnapshot(
     classId: publication.publication.classId,
     className: publication.className,
     policyVersion: publication.version.version,
+    udiseCode: publication.udiseCode ?? null,
     rows: studentRows,
     summary: {
       students: studentRows.length,
@@ -121,6 +122,7 @@ export async function getExamPrintableSheets(
       classId: input.classId,
       className: '',
       policyVersion: 0,
+      udiseCode: auth.school.udiseCode ?? null,
       rows: [],
       summary: { students: 0, complete: 0, incomplete: 0 },
     };
@@ -139,6 +141,7 @@ export async function getOverallPrintableSheets(
       classId: input.classId,
       className: '',
       policyVersion: 0,
+      udiseCode: auth.school.udiseCode ?? null,
       rows: [],
       summary: { students: 0, complete: 0, incomplete: 0 },
     };

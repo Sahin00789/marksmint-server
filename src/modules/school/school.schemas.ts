@@ -36,6 +36,7 @@ export const updateSchoolBodySchema = z
   .object({
     name: z.string().trim().min(2).max(160).optional(),
     motto: singleLineText(160, 'Motto'),
+    branchName: singleLineText(120, 'Branch name'),
     trustName: singleLineText(160, 'Trust name'),
     affiliatedBoard: singleLineText(160, 'Affiliated board'),
     registrationNumber: singleLineText(80, 'Registration number'),
@@ -61,6 +62,7 @@ export const schoolProfileSchema = z.object({
   name: z.string(),
   slug: z.string(),
   motto: z.string().nullable(),
+  branchName: z.string().nullable(),
   logoUrl: z.string().nullable(),
   trustName: z.string().nullable(),
   affiliatedBoard: z.string().nullable(),

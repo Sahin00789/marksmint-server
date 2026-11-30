@@ -8,6 +8,7 @@ import {
   publishedResultSnapshots,
   resultPublications,
   resultSnapshotVersions,
+  schools,
 } from '../../db/schema/index.js';
 
 /** Printable sheets read only published, active snapshot versions — never live marks. */
@@ -40,6 +41,7 @@ export async function findActivePublication(
       className: classes.name,
       academicYearName: academicYears.name,
       examName: examinations.name,
+      udiseCode: schools.udiseCode,
     })
     .from(resultPublications)
     .innerJoin(
@@ -67,6 +69,7 @@ export async function findActivePublication(
         eq(examinations.id, resultPublications.examinationId),
       ),
     )
+    .leftJoin(schools, eq(schools.id, resultPublications.schoolId))
     .where(and(...conditions))
     .limit(1);
   return row ?? null;

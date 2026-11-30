@@ -2504,6 +2504,7 @@ function publicResultPayload(
 
 interface PublicSchoolInfo {
   motto: string | null;
+  branchName: string | null;
   trustName: string | null;
   affiliatedBoard: string | null;
   registrationNumber: string | null;
@@ -2553,6 +2554,7 @@ export async function getPublicDirectory(query: string | undefined) {
       activeAcademicYearName: row.activeAcademicYearName,
       info: {
         motto: row.motto,
+        branchName: row.branchName?.trim() || null,
         trustName: row.trustName,
         affiliatedBoard: row.affiliatedBoard,
         registrationNumber: row.registrationNumber,
@@ -2807,6 +2809,7 @@ export async function consumeDownloadToken(token: string, meta: RequestMeta) {
   const pdf = buildResultPdf({
     schoolName: row.schoolName,
     schoolMotto: row.schoolMotto,
+    branchName: row.schoolBranchName,
     trustName: row.trustName,
     affiliatedBoard: row.affiliatedBoard,
     registrationNumber: row.registrationNumber,

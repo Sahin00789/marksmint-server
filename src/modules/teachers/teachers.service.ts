@@ -4,7 +4,7 @@ import { env } from '../../config/env.js';
 import { type User } from '../../db/schema/index.js';
 import { isUniqueViolation } from '../../shared/database.js';
 import { duplicate, forbidden, invalidState, notFound } from '../../shared/errors.js';
-import { sendMail, teacherWelcomeEmail } from '../../shared/mailer.js';
+import { queueMail, teacherWelcomeEmail } from '../../shared/mailer.js';
 import { meta as pageMeta, parsePagination } from '../../shared/pagination.js';
 import type { RequestMeta } from '../auth/auth.service.js';
 import type { AuthContext } from '../auth/auth.types.js';
@@ -119,7 +119,7 @@ export async function createTeacher(
       };
     });
 
-    await sendMail({
+    queueMail({
       to: input.email,
       ...teacherWelcomeEmail({
         schoolName: auth.school.name,

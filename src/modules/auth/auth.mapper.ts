@@ -25,6 +25,8 @@ export function toAuthContext(context: SessionContext): AuthContext {
       name: context.school.name,
       slug: context.school.slug,
       motto: context.school.motto,
+      branchName: context.school.branchName,
+      udiseCode: context.school.udiseCode,
       logoKey: context.school.logoKey,
       timezone: context.school.timezone,
       status: context.school.status,
@@ -50,7 +52,10 @@ type UserSummarySource = Pick<
   | 'signatureDataUrl'
 >;
 
-type SchoolSummarySource = Pick<School, 'id' | 'name' | 'slug' | 'motto' | 'timezone' | 'status'>;
+type SchoolSummarySource = Pick<
+  School,
+  'id' | 'name' | 'slug' | 'motto' | 'branchName' | 'udiseCode' | 'timezone' | 'status'
+>;
 
 export function userSummary(user: UserSummarySource) {
   return {
@@ -76,6 +81,8 @@ export function schoolSummary(school: SchoolSummarySource) {
     name: school.name,
     slug: school.slug,
     motto: school.motto,
+    branchName: school.branchName,
+    udiseCode: school.udiseCode,
     logoUrl: null as string | null,
     timezone: school.timezone,
     status: school.status,

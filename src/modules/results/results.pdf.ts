@@ -1,4 +1,9 @@
 import type { PublicDisclosure } from '../../db/schema/index.js';
+import {
+  MARKS_MINT_MARK_HEIGHT,
+  MARKS_MINT_MARK_JPEG_BASE64,
+  MARKS_MINT_MARK_WIDTH,
+} from './brand-logo.js';
 import { chromeScale, densityScale, layoutScale } from './result-pdf-density.js';
 
 export interface ResultPdfEvaluation {
@@ -26,6 +31,7 @@ export interface ResultPdfGradeBand {
 export interface ResultPdfInput {
   schoolName: string;
   schoolMotto?: string | null;
+  branchName?: string | null;
   trustName?: string | null;
   affiliatedBoard?: string | null;
   registrationNumber?: string | null;
@@ -68,6 +74,23 @@ const PAGE_HEIGHT = 841.89;
 const MARGIN = 36;
 const CONTENT_WIDTH = PAGE_WIDTH - MARGIN * 2;
 
+/**
+ * MarksMint lockup in the white foot of every A4 result page. The symbol is
+ * the only image; "MarksMint" is drawn as Helvetica-Bold so the wordmark stays
+ * vector-sharp instead of being baked into a raster logo.
+ */
+const BRAND_ICON_HEIGHT = 28;
+const BRAND_ICON_WIDTH = BRAND_ICON_HEIGHT * (MARKS_MINT_MARK_WIDTH / MARKS_MINT_MARK_HEIGHT);
+const BRAND_ICON_Y = 16;
+const BRAND_GAP = 5;
+const BRAND_WORD_SIZE = 14.5;
+const BRAND_WORD_BASELINE = 35.5;
+const BRAND_TAG_SIZE = 3.4;
+const BRAND_TAG_BASELINE = 25;
+const BRAND_TAG_TRACKING = 1;
+const BRAND_NAVY = '0 0.22 0.451';
+const BRAND_TEAL = '0.004 0.635 0.62';
+
 const TEAL = '0.059 0.463 0.431';
 const TEAL_DARK = '0.043 0.353 0.329';
 const TEAL_LIGHT = '0.91 0.97 0.96';
@@ -75,6 +98,9 @@ const NAVY = '0.06 0.12 0.21';
 const WHITE = '1 1 1';
 const LIGHT = '0.97 0.98 0.99';
 const BORDER = '0.82 0.86 0.92';
+/** Print-safe branch chip: light fill, dark ink (no gradient dependency). */
+const BRANCH_CHIP = '0.93 0.94 1';
+const BRANCH_INK = '0.19 0.18 0.49';
 const MUTED = '0.42 0.48 0.55';
 const SUCCESS = '0.06 0.45 0.27';
 const DANGER = '0.7 0.15 0.15';
@@ -112,6 +138,12 @@ function fit(value: string | null | undefined, maxChars: number): string {
 function dashValue(value: string | null | undefined): string {
   const clean = ascii(value).replace(/\s+/g, ' ').trim();
   return clean || '-';
+}
+
+/** Return a sanitised value only when one is available, so its label can be hidden. */
+function presentValue(value: string | null | undefined): string | null {
+  const clean = ascii(value).replace(/\s+/g, ' ').trim();
+  return clean || null;
 }
 
 function approximateWidth(value: string, size: number, bold = false): number {
@@ -269,7 +301,18 @@ export function buildResultPdf(data: ResultPdfInput): Buffer {
     pages.push(stream);
     y = continued ? 752 : 606;
 
-    const schoolName = fit(data.schoolName.toUpperCase(), 54);
+    // The branch label is a compact identifier, never a separate heading. Keep
+    // it on the school-name line and shrink the name only when needed so the
+    // chip cannot overlap the logo, name or the address strip.
+    const branchLabel = fit(data.branchName, 24);
+    const chipWidth = branchLabel ? approximateWidth(branchLabel, 8, true) + 12 : 0;
+    let schoolName = fit(data.schoolName.toUpperCase(), 54);
+    while (
+      schoolName.length > 2 &&
+      approximateWidth(schoolName, 15, true) + chipWidth > CONTENT_WIDTH - 24
+    ) {
+      schoolName = fit(schoolName, schoolName.length - 1);
+    }
     const addressLine = [
       data.addressLine1,
       data.addressLine2,
@@ -283,15 +326,21 @@ export function buildResultPdf(data: ResultPdfInput): Buffer {
       .map((part) => ascii(part).replace(/\s+/g, ' ').trim())
       .filter(Boolean)
       .join(', ');
+    const udiseCode = presentValue(data.udiseCode);
     const badges = [
       `Run by ${dashValue(data.trustName)}`,
       `Board ${dashValue(data.affiliatedBoard)}`,
       `Reg. no. ${dashValue(data.registrationNumber)}`,
-      `UDISE ${dashValue(data.udiseCode)}`,
+      ...(udiseCode ? [`UDISE ${udiseCode}`] : []),
     ].join('    ');
 
     rect(stream, MARGIN, 773, CONTENT_WIDTH, 52, TEAL);
     text(stream, MARGIN + 10, 807, 15, schoolName, 'F2', WHITE);
+    if (branchLabel) {
+      const chipX = MARGIN + 10 + approximateWidth(schoolName, 15, true) + 7;
+      rect(stream, chipX, 803, chipWidth, 11, BRANCH_CHIP);
+      text(stream, chipX + 5, 806, 8, branchLabel, 'F2', BRANCH_INK);
+    }
     if (!continued) {
       text(stream, MARGIN + 10, 792, 7.2, fit(addressLine, 112), 'F1', '0.85 0.98 0.95');
       text(stream, MARGIN + 10, 780, 7, fit(badges, 116), 'F1', '0.85 0.98 0.95');
@@ -566,10 +615,39 @@ export function buildResultPdf(data: ResultPdfInput): Buffer {
       'F1',
       MUTED,
     );
+
+    // Icon + live dual-colour wordmark, centered in the white strip below the
+    // footer text. Only the icon is an image.
+    const wordWidth = approximateWidth('MarksMint', BRAND_WORD_SIZE, true);
+    const lockupWidth = BRAND_ICON_WIDTH + BRAND_GAP + wordWidth;
+    const iconX = (PAGE_WIDTH - lockupWidth) / 2;
+    const textX = iconX + BRAND_ICON_WIDTH + BRAND_GAP;
+
+    pageStream.push('q');
+    pageStream.push(`${BRAND_ICON_WIDTH} 0 0 ${BRAND_ICON_HEIGHT} ${iconX} ${BRAND_ICON_Y} cm`);
+    pageStream.push('/Im1 Do');
+    pageStream.push('Q');
+
+    const marksWidth = approximateWidth('Marks', BRAND_WORD_SIZE, true);
+    text(pageStream, textX, BRAND_WORD_BASELINE, BRAND_WORD_SIZE, 'Marks', 'F2', BRAND_NAVY);
+    text(
+      pageStream,
+      textX + marksWidth,
+      BRAND_WORD_BASELINE,
+      BRAND_WORD_SIZE,
+      'Mint',
+      'F2',
+      BRAND_TEAL,
+    );
+    pageStream.push(
+      `BT\n${MUTED} rg /F2 ${BRAND_TAG_SIZE} Tf ${BRAND_TAG_TRACKING} Tc ` +
+        `${textX} ${BRAND_TAG_BASELINE} Td (ACADEMIC RECORDS) Tj 0 Tc\nET`,
+    );
   });
 
   const pageCount = pages.length;
   const fontStart = 3 + pageCount * 2;
+  const imageObjectNumber = fontStart + 3;
   const objects: string[] = [];
 
   objects.push('<< /Type /Catalog /Pages 2 0 R >>');
@@ -579,7 +657,8 @@ export function buildResultPdf(data: ResultPdfInput): Buffer {
   for (let index = 0; index < pageCount; index += 1) {
     objects.push(
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}] ` +
-        `/Resources << /Font << /F1 ${fontStart} 0 R /F2 ${fontStart + 1} 0 R /F3 ${fontStart + 2} 0 R >> >> ` +
+        `/Resources << /Font << /F1 ${fontStart} 0 R /F2 ${fontStart + 1} 0 R /F3 ${fontStart + 2} 0 R >> ` +
+        `/XObject << /Im1 ${imageObjectNumber} 0 R >> >> ` +
         `/Contents ${3 + pageCount + index} 0 R >>`,
     );
   }
@@ -592,6 +671,13 @@ export function buildResultPdf(data: ResultPdfInput): Buffer {
   objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
   objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
   objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>');
+
+  const brandMarkJpeg = Buffer.from(MARKS_MINT_MARK_JPEG_BASE64, 'base64');
+  objects.push(
+    `<< /Type /XObject /Subtype /Image /Width ${MARKS_MINT_MARK_WIDTH} /Height ${MARKS_MINT_MARK_HEIGHT} ` +
+      `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${brandMarkJpeg.length} >>\n` +
+      `stream\n${brandMarkJpeg.toString('latin1')}\nendstream`,
+  );
 
   const header = '%PDF-1.4\n%\xE2\xE3\xCF\xD3\n';
   let body = '';

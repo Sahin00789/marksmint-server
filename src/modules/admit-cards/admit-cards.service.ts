@@ -47,6 +47,7 @@ export interface AdmitCardBundle {
     id: string;
     name: string;
     motto: string | null;
+    branchName: string | null;
     logoKey: string | null;
     address: string;
     trustName: string | null;
@@ -181,6 +182,7 @@ export async function buildBundle(
       id: context.school.id,
       name: context.school.name,
       motto: context.school.motto,
+      branchName: context.school.branchName,
       logoKey: context.school.logoKey,
       address: schoolAddress(context.school),
       trustName: context.school.trustName,

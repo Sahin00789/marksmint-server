@@ -18,6 +18,8 @@ export function toSchoolProfile(school: School) {
     name: school.name,
     slug: school.slug,
     motto: school.motto,
+    // Existing rows have NULL; empty strings are normalized to NULL on write.
+    branchName: school.branchName?.trim() || null,
     logoUrl: school.logoDataUrl,
     trustName: school.trustName,
     affiliatedBoard: school.affiliatedBoard,

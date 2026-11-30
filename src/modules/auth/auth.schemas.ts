@@ -22,6 +22,8 @@ export const schoolSummarySchema = z.object({
   name: z.string(),
   slug: z.string(),
   motto: z.string().nullable(),
+  branchName: z.string().nullable(),
+  udiseCode: z.string().nullable(),
   logoUrl: z.string().nullable(),
   timezone: z.string(),
   status: z.enum(['ACTIVE', 'SUSPENDED']),

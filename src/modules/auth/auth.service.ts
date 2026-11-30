@@ -19,7 +19,13 @@ import {
   sessionRevoked,
   validationError,
 } from '../../shared/errors.js';
-import { loginOtpEmail, registrationOtpEmail, sendMail, verificationEmail } from '../../shared/mailer.js';
+import {
+  loginOtpEmail,
+  queueMail,
+  registrationOtpEmail,
+  schoolAdminWelcomeEmail,
+  verificationEmail,
+} from '../../shared/mailer.js';
 import { isValidSlug, slugify } from '../../shared/slug.js';
 import { addMinutes, isExpired } from '../../shared/time.js';
 import { findSchoolBySlug, createSchool, seedSchoolDefaults } from '../school/school.repository.js';
@@ -220,7 +226,10 @@ export async function startRegistrationEmailVerification(
   const codeHash = hmacSha256Hex(env.JWT_SECRET, `${email}:${code}`);
   const challengeToken = await signRegistrationEmailChallenge({ email, codeHash });
 
-  void sendMail({ to: email, ...registrationOtpEmail(code) });
+  queueMail({
+    to: email,
+    ...registrationOtpEmail(code, `${env.APP_ORIGIN}/auth/register`),
+  });
 
   return {
     email,
@@ -354,12 +363,26 @@ export async function registerSchool(
     return { school, user, session };
   });
 
-  return {
+  const response = {
     ...result.session,
     user: userSummary(result.user),
     school: schoolSummary(result.school),
     emailVerified: true,
   };
+
+  // The transaction is committed: a mail-relay failure must not roll back a
+  // school that has already been created.
+  queueMail({
+    to: email,
+    ...schoolAdminWelcomeEmail({
+      adminName: result.user.fullName,
+      schoolName: result.school.name,
+      loginUrl: `${env.APP_ORIGIN}/auth/login`,
+      dashboardUrl: `${env.APP_ORIGIN}/schooladmin`,
+    }),
+  });
+
+  return response;
 }
 
 export async function startLoginEmailOtp(
@@ -397,7 +420,10 @@ export async function startLoginEmailOtp(
   const codeHash = hmacSha256Hex(env.JWT_SECRET, `${normalizedEmail}:${code}`);
   const challengeToken = await signLoginEmailChallenge({ email: normalizedEmail, codeHash, role });
 
-  void sendMail({ to: normalizedEmail, ...loginOtpEmail(code) });
+  queueMail({
+    to: normalizedEmail,
+    ...loginOtpEmail(code, `${env.APP_ORIGIN}/auth/login`),
+  });
 
   return {
     sent: true as const,
@@ -754,7 +780,7 @@ export async function resendVerification(email: string, meta: RequestMeta): Prom
   });
 
   const link = `${env.APP_ORIGIN}/verify-email?token=${verification.token}`;
-  void sendMail({ to: found.user.email, ...verificationEmail(link), sensitiveLink: link });
+  queueMail({ to: found.user.email, ...verificationEmail(link), sensitiveLink: link });
 }
 
 export async function listSessions(auth: AuthContext) {

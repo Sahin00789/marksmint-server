@@ -1,10 +1,21 @@
 import { createTransport, type Transporter } from 'nodemailer';
 import { env, isProduction, isTest } from '../config/env.js';
 
+export {
+  loginOtpEmail,
+  registrationOtpEmail,
+  schoolAdminWelcomeEmail,
+  teacherWelcomeEmail,
+  verificationEmail,
+} from './email-templates.js';
+export type { EmailContent } from './email-templates.js';
+
 export interface MailMessage {
   to: string;
   subject: string;
   text: string;
+  /** Branded HTML alternative; plain text remains the accessible fallback. */
+  html?: string;
   /** Token link is only logged outside production. */
   sensitiveLink?: string;
 }
@@ -35,6 +46,7 @@ export async function sendMail(message: MailMessage): Promise<void> {
       to: message.to,
       subject: message.subject,
       text: message.text,
+      ...(message.html ? { html: message.html } : {}),
     });
     return;
   }
@@ -58,49 +70,13 @@ export async function sendMail(message: MailMessage): Promise<void> {
   }
 }
 
-export function verificationEmail(link: string): Pick<MailMessage, 'subject' | 'text'> {
-  return {
-    subject: 'Verify your Marksmint email address',
-    text: `Confirm your email address to finish setting up your school.\n\n${link}\n\nThis link expires in 24 hours.`,
-  };
-}
-
-export function registrationOtpEmail(code: string): Pick<MailMessage, 'subject' | 'text'> {
-  return {
-    subject: 'Your Marksmint verification code',
-    text: `Use this one-time code to verify your email and continue school registration:\n\n${code}\n\nThis code expires in 10 minutes. If you did not request it, ignore this email.`,
-  };
-}
-
-export function loginOtpEmail(code: string): Pick<MailMessage, 'subject' | 'text'> {
-  return {
-    subject: 'Your MarksMint sign-in code',
-    text: `Use this one-time code to sign in to your MarksMint staff account:\n\n${code}\n\nThis code expires in 10 minutes. If you did not request it, ignore this email.`,
-  };
-}
-
-export function teacherWelcomeEmail(input: {
-  schoolName: string;
-  teacherName: string;
-  loginUrl: string;
-}): Pick<MailMessage, 'subject' | 'text'> {
-  const { schoolName, teacherName, loginUrl } = input;
-  return {
-    subject: `Welcome to ${schoolName} on MarksMint`,
-    text: [
-      `Hello ${teacherName},`,
-      '',
-      `You have been added as a teacher at ${schoolName} on MarksMint.`,
-      '',
-      `Sign in here: ${loginUrl}`,
-      '',
-      'How to sign in:',
-      '- Choose email OTP and enter this address; we will send a one-time code.',
-      '- If this address is a Gmail account, you can also continue with Google.',
-      '',
-      'Your purpose on MarksMint is to update marks in the subjects assigned to you for examinations.',
-      '',
-      'If you were not expecting this email, contact your school administrator.',
-    ].join('\n'),
-  };
+/**
+ * Fire-and-forget delivery for signup/sign-in flows: a relay outage must not
+ * fail an otherwise valid registration or leave an unhandled rejection.
+ */
+export function queueMail(message: MailMessage): void {
+  void sendMail(message).catch((error: unknown) => {
+    // eslint-disable-next-line no-console
+    console.error('[mail] delivery failed:', error);
+  });
 }
