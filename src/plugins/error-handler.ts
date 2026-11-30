@@ -1,0 +1,143 @@
+import type { FastifyInstance } from 'fastify';
+import { isPublicationBlocked } from '../modules/results/results.service.js';
+import { isAppError } from '../shared/errors.js';
+
+interface ValidationItem {
+  instancePath?: string;
+  message?: string;
+  params?: Record<string, unknown>;
+}
+
+function fieldPath(instancePath: string | undefined): string | undefined {
+  if (!instancePath) return undefined;
+  return instancePath.replace(/^\//, '').replace(/\//g, '.') || undefined;
+}
+
+export function registerErrorHandler(app: FastifyInstance): void {
+  app.setNotFoundHandler((request, reply) => {
+    reply.code(404).send({
+      error: {
+        code: 'RESOURCE_NOT_FOUND',
+        message: 'Resource not found.',
+        requestId: request.id,
+      },
+    });
+  });
+
+  app.setErrorHandler((error, request, reply) => {
+    // Publication readiness/publish are the one documented exception to the
+    // { error } envelope: the UI consumes the readiness report directly.
+    if (isPublicationBlocked(error)) {
+      reply.code(error.statusCode).send({
+        success: false,
+        code: error.code,
+        message: error.message,
+        ...error.payload,
+        requestId: request.id,
+      });
+      return;
+    }
+
+    if (isAppError(error)) {
+      reply.code(error.statusCode).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          ...(error.details !== undefined ? { details: error.details } : {}),
+          requestId: request.id,
+        },
+      });
+      return;
+    }
+
+    // Unique / exclusion violations surfaced from PostgreSQL.
+    const pgCode = (error as { code?: string }).code;
+    if (pgCode === '23505') {
+      reply.code(409).send({
+        error: {
+          code: 'DUPLICATE_RESOURCE',
+          message: 'A resource with these details already exists.',
+          requestId: request.id,
+        },
+      });
+      return;
+    }
+    if (pgCode === '23P01') {
+      reply.code(409).send({
+        error: {
+          code: 'INVALID_STATE_TRANSITION',
+          message: 'The submitted values conflict with an existing record.',
+          requestId: request.id,
+        },
+      });
+      return;
+    }
+
+    const validation = (error as { validation?: ValidationItem[] }).validation;
+    if (validation && validation.length > 0) {
+      reply.code(400).send({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Some fields are invalid.',
+          details: validation.map((item) => ({
+            ...(fieldPath(item.instancePath) ? { path: fieldPath(item.instancePath) } : {}),
+            message: item.message ?? 'Invalid value.',
+          })),
+          requestId: request.id,
+        },
+      });
+      return;
+    }
+
+    const statusCode = (error as { statusCode?: number }).statusCode;
+    if (statusCode === 429) {
+      reply.code(429).send({
+        error: {
+          code: 'RATE_LIMITED',
+          message: 'Too many requests. Please slow down.',
+          requestId: request.id,
+        },
+      });
+      return;
+    }
+    if (statusCode === 413) {
+      reply.code(413).send({
+        error: {
+          code: 'PAYLOAD_TOO_LARGE',
+          message: 'The request body is too large.',
+          requestId: request.id,
+        },
+      });
+      return;
+    }
+    if (statusCode === 415) {
+      reply.code(415).send({
+        error: {
+          code: 'UNSUPPORTED_MEDIA_TYPE',
+          message: 'Only JSON requests are supported.',
+          requestId: request.id,
+        },
+      });
+      return;
+    }
+    if (statusCode === 400) {
+      reply.code(400).send({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'The request could not be parsed.',
+          requestId: request.id,
+        },
+      });
+      return;
+    }
+
+    request.log.error({ err: error }, 'unhandled request error');
+    reply.code(500).send({
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Something went wrong.',
+        requestId: request.id,
+      },
+    });
+  });
+}

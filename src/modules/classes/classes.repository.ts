@@ -1,0 +1,271 @@
+import { and, asc, eq, inArray, ne } from 'drizzle-orm';
+import { db, type DbExecutor } from '../../db/db.js';
+import {
+  academicYears,
+  classSubjects,
+  classes,
+  examinations,
+  examClassConfigurations,
+  examSubjectConfigurations,
+  studentSubjectRegistrations,
+  students,
+  subjects,
+  type ClassSubject,
+  type SchoolClass,
+} from '../../db/schema/index.js';
+
+export function listClasses(
+  schoolId: string,
+  status?: 'ACTIVE' | 'ARCHIVED',
+): Promise<SchoolClass[]> {
+  const conditions = [eq(classes.schoolId, schoolId)];
+  if (status) conditions.push(eq(classes.status, status));
+  return db
+    .select()
+    .from(classes)
+    .where(and(...conditions))
+    .orderBy(asc(classes.level), asc(classes.name));
+}
+
+export async function findClass(schoolId: string, id: string): Promise<SchoolClass | null> {
+  const [row] = await db
+    .select()
+    .from(classes)
+    .where(and(eq(classes.schoolId, schoolId), eq(classes.id, id)))
+    .limit(1);
+  return row ?? null;
+}
+
+export async function insertClass(
+  executor: DbExecutor,
+  values: typeof classes.$inferInsert,
+): Promise<SchoolClass> {
+  const [row] = await executor.insert(classes).values(values).returning();
+  if (!row) throw new Error('Failed to create class');
+  return row;
+}
+
+export async function updateClass(
+  executor: DbExecutor,
+  schoolId: string,
+  id: string,
+  values: Partial<typeof classes.$inferInsert>,
+): Promise<SchoolClass | null> {
+  const [row] = await executor
+    .update(classes)
+    .set(values)
+    .where(and(eq(classes.schoolId, schoolId), eq(classes.id, id)))
+    .returning();
+  return row ?? null;
+}
+
+export async function activeStudentCount(schoolId: string, classId: string): Promise<number> {
+  const rows = await db
+    .select({ id: students.id })
+    .from(students)
+    .innerJoin(
+      academicYears,
+      and(
+        eq(academicYears.id, students.academicYearId),
+        eq(academicYears.schoolId, students.schoolId),
+      ),
+    )
+    .where(
+      and(
+        eq(students.schoolId, schoolId),
+        eq(students.classId, classId),
+        eq(students.status, 'ACTIVE'),
+        ne(academicYears.status, 'CLOSED'),
+      ),
+    );
+  return rows.length;
+}
+
+export interface ClassSubjectRow {
+  id: string;
+  academicYearId: string;
+  classId: string;
+  subjectId: string;
+  subjectName: string;
+  subjectCode: string;
+  subjectStatus: 'ACTIVE' | 'ARCHIVED';
+  isOptional: boolean;
+  countInAggregate: boolean;
+  displayOrder: number;
+}
+
+export function listClassSubjects(
+  schoolId: string,
+  classId: string,
+  academicYearId: string,
+): Promise<ClassSubjectRow[]> {
+  return db
+    .select({
+      id: classSubjects.id,
+      academicYearId: classSubjects.academicYearId,
+      classId: classSubjects.classId,
+      subjectId: subjects.id,
+      subjectName: subjects.name,
+      subjectCode: subjects.code,
+      subjectStatus: subjects.status,
+      isOptional: classSubjects.isOptional,
+      countInAggregate: classSubjects.countInAggregate,
+      displayOrder: classSubjects.displayOrder,
+    })
+    .from(classSubjects)
+    .innerJoin(
+      subjects,
+      and(eq(subjects.id, classSubjects.subjectId), eq(subjects.schoolId, schoolId)),
+    )
+    .where(
+      and(
+        eq(classSubjects.schoolId, schoolId),
+        eq(classSubjects.classId, classId),
+        eq(classSubjects.academicYearId, academicYearId),
+      ),
+    )
+    .orderBy(asc(classSubjects.displayOrder), asc(subjects.name));
+}
+
+export async function findClassSubject(
+  schoolId: string,
+  id: string,
+): Promise<ClassSubject | null> {
+  const [row] = await db
+    .select()
+    .from(classSubjects)
+    .where(and(eq(classSubjects.schoolId, schoolId), eq(classSubjects.id, id)))
+    .limit(1);
+  return row ?? null;
+}
+
+export async function findClassSubjectPair(
+  schoolId: string,
+  academicYearId: string,
+  classId: string,
+  subjectId: string,
+): Promise<ClassSubject | null> {
+  const [row] = await db
+    .select()
+    .from(classSubjects)
+    .where(
+      and(
+        eq(classSubjects.schoolId, schoolId),
+        eq(classSubjects.academicYearId, academicYearId),
+        eq(classSubjects.classId, classId),
+        eq(classSubjects.subjectId, subjectId),
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
+export async function insertClassSubject(
+  executor: DbExecutor,
+  values: typeof classSubjects.$inferInsert,
+): Promise<ClassSubject> {
+  const [row] = await executor.insert(classSubjects).values(values).returning();
+  if (!row) throw new Error('Failed to add class subject');
+  return row;
+}
+
+export async function updateClassSubject(
+  executor: DbExecutor,
+  schoolId: string,
+  id: string,
+  values: Partial<typeof classSubjects.$inferInsert>,
+): Promise<ClassSubject | null> {
+  const [row] = await executor
+    .update(classSubjects)
+    .set(values)
+    .where(and(eq(classSubjects.schoolId, schoolId), eq(classSubjects.id, id)))
+    .returning();
+  return row ?? null;
+}
+
+/**
+ * Propagate the class-subject aggregate flag to exam subject snapshots so a
+ * curriculum change is reflected in existing examination results.
+ */
+export async function syncExamSubjectCountInAggregate(
+  executor: DbExecutor,
+  schoolId: string,
+  academicYearId: string,
+  classId: string,
+  subjectId: string,
+  countInAggregate: boolean,
+): Promise<number> {
+  const configs = await executor
+    .select({ id: examSubjectConfigurations.id })
+    .from(examSubjectConfigurations)
+    .innerJoin(
+      examClassConfigurations,
+      and(
+        eq(examClassConfigurations.schoolId, examSubjectConfigurations.schoolId),
+        eq(examClassConfigurations.id, examSubjectConfigurations.examClassConfigurationId),
+      ),
+    )
+    .innerJoin(
+      examinations,
+      and(
+        eq(examinations.schoolId, examClassConfigurations.schoolId),
+        eq(examinations.id, examClassConfigurations.examinationId),
+      ),
+    )
+    .where(
+      and(
+        eq(examSubjectConfigurations.schoolId, schoolId),
+        eq(examinations.academicYearId, academicYearId),
+        eq(examClassConfigurations.classId, classId),
+        eq(examSubjectConfigurations.subjectId, subjectId),
+      ),
+    );
+  if (configs.length === 0) return 0;
+  await executor
+    .update(examSubjectConfigurations)
+    .set({ countInAggregate })
+    .where(
+      and(
+        eq(examSubjectConfigurations.schoolId, schoolId),
+        inArray(
+          examSubjectConfigurations.id,
+          configs.map((row) => row.id),
+        ),
+      ),
+    );
+  return configs.length;
+}
+
+export async function deleteClassSubject(
+  executor: DbExecutor,
+  schoolId: string,
+  id: string,
+): Promise<boolean> {
+  const rows = await executor
+    .delete(classSubjects)
+    .where(and(eq(classSubjects.schoolId, schoolId), eq(classSubjects.id, id)))
+    .returning({ id: classSubjects.id });
+  return rows.length > 0;
+}
+
+export async function countRegistrationsForClassSubject(
+  schoolId: string,
+  academicYearId: string,
+  classId: string,
+  subjectId: string,
+): Promise<number> {
+  const rows = await db
+    .select({ id: studentSubjectRegistrations.id })
+    .from(studentSubjectRegistrations)
+    .where(
+      and(
+        eq(studentSubjectRegistrations.schoolId, schoolId),
+        eq(studentSubjectRegistrations.subjectId, subjectId),
+        eq(studentSubjectRegistrations.status, 'ACTIVE'),
+        eq(studentSubjectRegistrations.academicYearId, academicYearId),
+        eq(studentSubjectRegistrations.classId, classId),
+      ),
+    );
+  return rows.length;
+}
+

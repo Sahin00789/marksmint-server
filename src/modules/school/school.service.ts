@@ -1,0 +1,185 @@
+import { eq } from 'drizzle-orm';
+import { db, sqlClient } from '../../db/db.js';
+import { schoolSettings, schools, type School } from '../../db/schema/index.js';
+import { emailNotVerified, invalidState, notFound } from '../../shared/errors.js';
+import type { RequestMeta } from '../auth/auth.service.js';
+import type { AuthContext } from '../auth/auth.types.js';
+import { findSchoolById } from './school.repository.js';
+import type { updateSchoolBodySchema, updateSettingsBodySchema } from './school.schemas.js';
+import type { z } from 'zod';
+
+type UpdateSchoolInput = z.infer<typeof updateSchoolBodySchema>;
+type UpdateSettingsInput = z.infer<typeof updateSettingsBodySchema>;
+type UpdateSchoolLogoInput = z.infer<typeof import('./school.schemas.js').updateSchoolLogoBodySchema>;
+
+export function toSchoolProfile(school: School) {
+  return {
+    id: school.id,
+    name: school.name,
+    slug: school.slug,
+    motto: school.motto,
+    logoUrl: school.logoDataUrl,
+    trustName: school.trustName,
+    affiliatedBoard: school.affiliatedBoard,
+    registrationNumber: school.registrationNumber,
+    udiseCode: school.udiseCode,
+    addressLine1: school.addressLine1,
+    addressLine2: school.addressLine2,
+    city: school.city,
+    district: school.district,
+    block: school.block,
+    state: school.state,
+    postalCode: school.postalCode,
+    country: school.country,
+    phone: school.phone,
+    email: school.email,
+    website: school.website,
+    timezone: school.timezone,
+    status: school.status,
+  };
+}
+
+export async function getSchool(auth: AuthContext) {
+  const school = await findSchoolById(auth.school.id);
+  if (!school) throw notFound('School not found.');
+  return toSchoolProfile(school);
+}
+
+export async function updateSchool(
+  auth: AuthContext,
+  patch: UpdateSchoolInput,
+  meta: RequestMeta,
+) {
+  const existing = await findSchoolById(auth.school.id);
+  if (!existing) throw notFound('School not found.');
+
+  if (
+    patch.timezone !== undefined &&
+    patch.timezone !== existing.timezone &&
+    auth.user.emailVerifiedAt === null
+  ) {
+    throw emailNotVerified();
+  }
+
+  const values: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    values[key] = value === '' ? null : value;
+  }
+
+  if (Object.keys(values).length === 0) {
+    return toSchoolProfile(existing);
+  }
+
+  const [updated] = await db
+    .update(schools)
+    .set(values as unknown as Partial<typeof schools.$inferInsert>)
+    .where(eq(schools.id, auth.school.id))
+    .returning();
+  if (!updated) throw notFound('School not found.');
+
+
+
+  return toSchoolProfile(updated);
+}
+
+export async function updateSchoolLogo(
+  auth: AuthContext,
+  input: UpdateSchoolLogoInput,
+  meta: RequestMeta,
+) {
+  const existing = await findSchoolById(auth.school.id);
+  if (!existing) throw notFound('School not found.');
+
+  const [updated] = await db
+    .update(schools)
+    .set({ logoDataUrl: input.logoDataUrl })
+    .where(eq(schools.id, auth.school.id))
+    .returning();
+  if (!updated) throw notFound('School not found.');
+
+
+
+  return toSchoolProfile(updated);
+}
+
+async function loadSettingsRow(schoolId: string) {
+  const [row] = await db
+    .select()
+    .from(schoolSettings)
+    .where(eq(schoolSettings.schoolId, schoolId))
+    .limit(1);
+  if (!row) throw notFound('School settings not found.');
+  return row;
+}
+
+function toSettingsResponse(row: Awaited<ReturnType<typeof loadSettingsRow>>) {
+  return {
+    publicDisclosure: row.publicDisclosure,
+    allowTeacherMarksImport: row.allowTeacherMarksImport,
+    publicResultsEnabled: row.publicResultsEnabled,
+    marksAutosaveEnabled: row.marksAutosaveEnabled,
+  };
+}
+
+export async function getSettings(auth: AuthContext) {
+  return toSettingsResponse(await loadSettingsRow(auth.school.id));
+}
+
+/**
+ * Enabling the public portal needs a verified email and at least one active
+ * publication. Until the publication tables exist in a later stage, the
+ * existence check returns zero and the action is blocked.
+ */
+async function countPublishedResults(schoolId: string): Promise<number> {
+  const table = await sqlClient<{ name: string | null }[]>`
+    select to_regclass('public.result_publications') as name
+  `;
+  if (!table[0]?.name) return 0;
+  const [row] = await sqlClient<{ count: number }[]>`
+    select count(*)::int as count
+    from result_publications
+    where school_id = ${schoolId} and status = 'PUBLISHED'
+  `;
+  return row?.count ?? 0;
+}
+
+export async function updateSettings(
+  auth: AuthContext,
+  patch: UpdateSettingsInput,
+  meta: RequestMeta,
+) {
+  const existing = await loadSettingsRow(auth.school.id);
+
+  if (patch.publicResultsEnabled === true && !existing.publicResultsEnabled) {
+    if (auth.user.emailVerifiedAt === null) throw emailNotVerified();
+    if ((await countPublishedResults(auth.school.id)) === 0) {
+      throw invalidState('Publish at least one result before enabling the public portal.');
+    }
+  }
+
+  const values: Partial<typeof schoolSettings.$inferInsert> = {
+    updatedBy: auth.user.id,
+    ...(patch.publicDisclosure !== undefined ? { publicDisclosure: patch.publicDisclosure } : {}),
+    ...(patch.allowTeacherMarksImport !== undefined
+      ? { allowTeacherMarksImport: patch.allowTeacherMarksImport }
+      : {}),
+    ...(patch.publicResultsEnabled !== undefined
+      ? { publicResultsEnabled: patch.publicResultsEnabled }
+      : {}),
+    ...(patch.marksAutosaveEnabled !== undefined
+      ? { marksAutosaveEnabled: patch.marksAutosaveEnabled }
+      : {}),
+  };
+
+  const [updated] = await db
+    .update(schoolSettings)
+    .set(values)
+    .where(eq(schoolSettings.schoolId, auth.school.id))
+    .returning();
+  if (!updated) throw notFound('School settings not found.');
+
+
+
+  return toSettingsResponse(updated);
+}

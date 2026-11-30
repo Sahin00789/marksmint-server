@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+
+# Environment files with secrets — commit only .env.example
+.env
+.env.*
+!.env.example
+
+# Logs and temporary files
+*.log
+.tmp-*
+.DS_Store
+
+# Test artifacts
+coverage/
+playwright-report/
+test-results/
