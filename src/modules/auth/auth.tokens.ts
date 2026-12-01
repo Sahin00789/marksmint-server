@@ -208,7 +208,7 @@ export function refreshCookieOptions(): CookieSerializeOptions {
   return {
     path: '/api/v1/auth',
     httpOnly: true,
-    sameSite: 'strict',
+    sameSite: env.COOKIE_SAME_SITE,
     secure: isProduction,
     maxAge: Math.floor(REFRESH_TOKEN_TTL_MS / 1000),
   };
@@ -218,7 +218,7 @@ export function csrfCookieOptions(): CookieSerializeOptions {
   return {
     path: '/api/v1/auth',
     httpOnly: true,
-    sameSite: 'strict',
+    sameSite: env.COOKIE_SAME_SITE,
     secure: isProduction,
     maxAge: Math.floor(REFRESH_TOKEN_TTL_MS / 1000),
   };
@@ -229,7 +229,7 @@ export function googleNonceCookieOptions(): CookieSerializeOptions {
   return {
     path: '/api/v1/auth',
     httpOnly: true,
-    sameSite: 'strict',
+    sameSite: env.COOKIE_SAME_SITE,
     secure: isProduction,
     maxAge: GOOGLE_NONCE_TTL_SECONDS,
   };
@@ -239,7 +239,7 @@ export function clearedCookieOptions(path: string): CookieSerializeOptions {
   return {
     path,
     httpOnly: path === '/api/v1/auth',
-    sameSite: 'strict',
+    sameSite: env.COOKIE_SAME_SITE,
     secure: isProduction,
     maxAge: 0,
   };

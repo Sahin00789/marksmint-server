@@ -121,6 +121,7 @@ export async function buildApp(): Promise<FastifyInstance> {
       'Authorization',
       'Content-Type',
       'X-CSRF-Token',
+      'X-Device-Id',
       'X-Request-Id',
       'If-None-Match',
     ],

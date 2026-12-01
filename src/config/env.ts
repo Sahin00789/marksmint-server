@@ -17,6 +17,9 @@ const envSchema = z.object({
   COOKIE_SECRET: z.string().min(32, 'COOKIE_SECRET must be at least 32 characters'),
   IP_HASH_PEPPER: z.string().min(16, 'IP_HASH_PEPPER must be at least 16 characters'),
   APP_ORIGIN: z.string().url().default('http://localhost:5173'),
+  // Keep "strict" when the client and API share a registrable domain. Set
+  // "none" only when they are on unrelated sites and both use HTTPS.
+  COOKIE_SAME_SITE: z.enum(['strict', 'lax', 'none']).default('strict'),
   ACCESS_TOKEN_TTL_MINUTES: z.coerce.number().int().positive().default(15),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(30),
   LOG_LEVEL: z
