@@ -19,6 +19,10 @@ npm run dev
 
 See `.env.example` for all supported environment variables.
 
+## Deployment
+
+Production deploys to a Linux VPS with GitHub Actions + PM2. See [DEPLOY.md](DEPLOY.md) for VPS setup, required GitHub secrets, migrations and rollback. The client is deployed separately to Vercel.
+
 ## Scripts
 
 | Command | Description |
