@@ -42,6 +42,8 @@ const envSchema = z.object({
   CLOUDINARY_CLOUD_NAME: z.string().min(1).optional(),
   CLOUDINARY_API_KEY: z.string().min(1).optional(),
   CLOUDINARY_API_SECRET: z.string().min(1).optional(),
+  // Folder (and optional sub-folders) used for uploaded assets.
+  CLOUDINARY_FOLDER: z.string().min(1).default('marksmint'),
 }).superRefine((value, ctx) => {
   if (value.MAIL_DRIVER !== 'smtp') return;
   const required = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM'] as const;

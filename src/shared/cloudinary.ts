@@ -30,7 +30,7 @@ export async function uploadPhotoToCloudinary(
   try {
     const result: UploadApiResponse = await client.uploader.upload(dataUrl, {
       resource_type: 'image',
-      folder: 'marksmint/student-photos',
+      folder: env.CLOUDINARY_FOLDER,
       public_id: `${schoolId}-${studentId}`,
       overwrite: true,
       unique_filename: false,
