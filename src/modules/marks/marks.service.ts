@@ -412,7 +412,7 @@ async function clearSubmittedComponents(
       UPDATE student_mark_drafts AS d
       SET status = v.status,
           total_obtained = v.total_obtained,
-          updated_at = ${now}
+          updated_at = ${now.toISOString()}::timestamptz
       FROM (VALUES ${values}) AS v(id, status, total_obtained)
       WHERE d.school_id = ${schoolId} AND d.id = v.id
     `);
@@ -1090,7 +1090,7 @@ async function applyEntries(
     const rowValues = sql.join(
       rowUpdates.map(
         (u) =>
-          sql`(${u.id}::uuid, ${u.status}::mark_entry_status, ${u.totalObtained}::numeric, ${u.note}::text, ${source}::marks_entry_source, ${actorId}::uuid, ${now}, ${now})`,
+          sql`(${u.id}::uuid, ${u.status}::mark_entry_status, ${u.totalObtained}::numeric, ${u.note}::text, ${source}::marks_entry_source, ${actorId}::uuid, ${now.toISOString()}::timestamptz, ${now.toISOString()}::timestamptz)`,
       ),
       sql`, `,
     );
@@ -2131,7 +2131,7 @@ export async function submitMark(
         UPDATE student_mark_drafts AS d
         SET status = v.status,
             total_obtained = v.total_obtained,
-            updated_at = ${now}
+            updated_at = ${now.toISOString()}::timestamptz
         FROM (VALUES ${values}) AS v(id, status, total_obtained)
         WHERE d.school_id = ${auth.user.schoolId} AND d.id = v.id
       `);
@@ -2875,8 +2875,14 @@ export async function importMarks(
     auth.user.schoolId,
     header.marksheet.id,
   );
-  const evaluationStatuses = lifecycleRows.map((row) =>
-    lifecycle.asEvaluationStatus(row.status),
+  // A freshly configured marksheet may not have lifecycle rows yet. Treat a
+  // missing row as DRAFT instead of rejecting the first import outright; the
+  // transaction in applyMarksImport materializes the rows before writing.
+  const lifecycleByComponent = new Map(
+    lifecycleRows.map((row) => [row.assessmentComponentId, row]),
+  );
+  const evaluationStatuses = header.evaluations.map((component) =>
+    lifecycle.asEvaluationStatus(lifecycleByComponent.get(component.id)?.status),
   );
   const canRedraftApproved =
     auth.user.role === 'SCHOOL_ADMIN' &&
