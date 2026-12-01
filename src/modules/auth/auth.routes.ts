@@ -324,7 +324,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     '/auth/me',
     {
       preHandler: [app.authenticate],
-      // Profile images are stored as small inline data URLs; allow both in one request.
+      // Profile images arrive as data URLs and are stored on Cloudinary by the server.
       bodyLimit: 4 * 1024 * 1024,
       schema: {
         body: schemas.updateProfileBodySchema,

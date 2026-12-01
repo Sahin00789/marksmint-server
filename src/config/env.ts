@@ -37,7 +37,7 @@ const envSchema = z.object({
   // Web application client ID used to verify Sign In With Google ID tokens.
   // The ID-token flow needs no client secret or redirect URI.
   GOOGLE_CLIENT_ID: z.string().optional(),
-  // Server-only Cloudinary credentials for student photo uploads.
+  // Server-only Cloudinary credentials for student, user and school images.
   // Never expose these to the client through a VITE_ variable.
   CLOUDINARY_CLOUD_NAME: z.string().min(1).optional(),
   CLOUDINARY_API_KEY: z.string().min(1).optional(),

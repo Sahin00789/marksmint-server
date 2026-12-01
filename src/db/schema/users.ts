@@ -33,9 +33,14 @@ export const users = pgTable(
     designation: text('designation'),
     address: text('address'),
     qualification: text('qualification'),
-    /** Small data URLs (PNG/JPEG/WebP) used on admit cards, marksheets and ID cards. */
+    /**
+     * Stored image reference used on admit cards, marksheets and ID cards.
+     * New uploads hold a Cloudinary URL; older rows may still hold a data URL.
+     */
     photoDataUrl: text('photo_data_url'),
+    photoPublicId: text('photo_public_id'),
     signatureDataUrl: text('signature_data_url'),
+    signaturePublicId: text('signature_public_id'),
     status: userStatusEnum('status').notNull().default('ACTIVE'),
     emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
     phoneVerifiedAt: timestamp('phone_verified_at', { withTimezone: true }),

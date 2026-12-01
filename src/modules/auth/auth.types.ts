@@ -27,6 +27,7 @@ export interface AuthSchool {
   branchName: string | null;
   udiseCode: string | null;
   logoKey: string | null;
+  logoDataUrl: string | null;
   timezone: string;
   status: SchoolStatus;
 }

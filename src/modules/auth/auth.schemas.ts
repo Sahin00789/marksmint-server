@@ -180,7 +180,7 @@ export const activeYearSchema = z.object({
   endDate: z.string(),
 });
 
-/** Inline image payloads keep the app dependency-free; the route body limit is raised accordingly. */
+/** Browser-resized data URLs arrive here; the server stores them on Cloudinary. */
 const imageDataUrlSchema = z
   .string()
   .max(1_500_000, 'Image is too large. Use a file under 1 MB.')

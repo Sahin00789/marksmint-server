@@ -28,6 +28,7 @@ export function toAuthContext(context: SessionContext): AuthContext {
       branchName: context.school.branchName,
       udiseCode: context.school.udiseCode,
       logoKey: context.school.logoKey,
+      logoDataUrl: context.school.logoDataUrl,
       timezone: context.school.timezone,
       status: context.school.status,
     },
@@ -54,7 +55,15 @@ type UserSummarySource = Pick<
 
 type SchoolSummarySource = Pick<
   School,
-  'id' | 'name' | 'slug' | 'motto' | 'branchName' | 'udiseCode' | 'timezone' | 'status'
+  | 'id'
+  | 'name'
+  | 'slug'
+  | 'motto'
+  | 'branchName'
+  | 'udiseCode'
+  | 'logoDataUrl'
+  | 'timezone'
+  | 'status'
 >;
 
 export function userSummary(user: UserSummarySource) {
@@ -83,7 +92,7 @@ export function schoolSummary(school: SchoolSummarySource) {
     motto: school.motto,
     branchName: school.branchName,
     udiseCode: school.udiseCode,
-    logoUrl: null as string | null,
+    logoUrl: school.logoDataUrl,
     timezone: school.timezone,
     status: school.status,
   };

@@ -26,6 +26,10 @@ import {
   schoolAdminWelcomeEmail,
   verificationEmail,
 } from '../../shared/mailer.js';
+import {
+  deleteImageFromCloudinary,
+  uploadUserImageToCloudinary,
+} from '../../shared/cloudinary.js';
 import { isValidSlug, slugify } from '../../shared/slug.js';
 import { addMinutes, isExpired } from '../../shared/time.js';
 import { findSchoolBySlug, createSchool, seedSchoolDefaults } from '../school/school.repository.js';
@@ -707,6 +711,36 @@ export async function me(auth: AuthContext) {
   };
 }
 
+interface PreparedProfileImage {
+  url: string | null;
+  publicId: string | null;
+  /** Set only when a new remote asset was written and should be cleaned up on failure. */
+  uploadedPublicId: string | null;
+}
+
+async function prepareProfileImage(
+  incoming: string | null | undefined,
+  current: { url: string | null; publicId: string | null },
+  upload: (dataUrl: string) => Promise<{ url: string; publicId: string }>,
+): Promise<PreparedProfileImage | null> {
+  if (incoming === undefined || incoming === current.url) return null;
+  if (incoming === null) {
+    return { url: null, publicId: null, uploadedPublicId: null };
+  }
+  if (!incoming.startsWith('data:image/')) {
+    throw validationError('Upload a new image or remove the saved one.');
+  }
+
+  const asset = await upload(incoming);
+  return {
+    url: asset.url,
+    publicId: asset.publicId,
+    // A deterministic public id overwrites the old asset in place, so there is
+    // nothing extra to clean up when the id did not change.
+    uploadedPublicId: asset.publicId === current.publicId ? null : asset.publicId,
+  };
+}
+
 export async function updateProfile(
   auth: AuthContext,
   patch: {
@@ -729,13 +763,57 @@ export async function updateProfile(
   if (patch.designation !== undefined) values.designation = patch.designation;
   if (patch.qualification !== undefined) values.qualification = patch.qualification;
   if (patch.address !== undefined) values.address = patch.address;
-  if (patch.photoDataUrl !== undefined) values.photoDataUrl = patch.photoDataUrl;
-  if (patch.signatureDataUrl !== undefined) values.signatureDataUrl = patch.signatureDataUrl;
-  if (Object.keys(values).length === 0) return userSummary(existing.user);
 
-  const updated = await repo.updateUserProfile(db, auth.user.id, values);
+  const uploadedPublicIds: string[] = [];
+  const obsoletePublicIds: string[] = [];
+  let updated: Awaited<ReturnType<typeof repo.updateUserProfile>>;
 
+  try {
+    const photo = await prepareProfileImage(
+      patch.photoDataUrl,
+      { url: existing.user.photoDataUrl, publicId: existing.user.photoPublicId },
+      (dataUrl) =>
+        uploadUserImageToCloudinary(dataUrl, auth.school.id, auth.user.id, 'photo'),
+    );
+    if (photo) {
+      values.photoDataUrl = photo.url;
+      values.photoPublicId = photo.publicId;
+      if (photo.uploadedPublicId) uploadedPublicIds.push(photo.uploadedPublicId);
+      if (
+        existing.user.photoPublicId &&
+        existing.user.photoPublicId !== photo.publicId
+      ) {
+        obsoletePublicIds.push(existing.user.photoPublicId);
+      }
+    }
 
+    const signature = await prepareProfileImage(
+      patch.signatureDataUrl,
+      { url: existing.user.signatureDataUrl, publicId: existing.user.signaturePublicId },
+      (dataUrl) =>
+        uploadUserImageToCloudinary(dataUrl, auth.school.id, auth.user.id, 'signature'),
+    );
+    if (signature) {
+      values.signatureDataUrl = signature.url;
+      values.signaturePublicId = signature.publicId;
+      if (signature.uploadedPublicId) uploadedPublicIds.push(signature.uploadedPublicId);
+      if (
+        existing.user.signaturePublicId &&
+        existing.user.signaturePublicId !== signature.publicId
+      ) {
+        obsoletePublicIds.push(existing.user.signaturePublicId);
+      }
+    }
+
+    if (Object.keys(values).length === 0) return userSummary(existing.user);
+
+    updated = await repo.updateUserProfile(db, auth.user.id, values);
+  } catch (error) {
+    await Promise.all(uploadedPublicIds.map((publicId) => deleteImageFromCloudinary(publicId)));
+    throw error;
+  }
+
+  await Promise.all(obsoletePublicIds.map((publicId) => deleteImageFromCloudinary(publicId)));
   return userSummary(updated);
 }
 

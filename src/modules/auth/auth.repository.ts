@@ -70,7 +70,9 @@ export async function updateUserProfile(
     qualification?: string | null;
     address?: string | null;
     photoDataUrl?: string | null;
+    photoPublicId?: string | null;
     signatureDataUrl?: string | null;
+    signaturePublicId?: string | null;
   },
 ): Promise<User> {
   const [updated] = await executor

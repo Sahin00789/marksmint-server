@@ -1,7 +1,11 @@
 import { eq } from 'drizzle-orm';
 import { db, sqlClient } from '../../db/db.js';
 import { schoolSettings, schools, type School } from '../../db/schema/index.js';
-import { emailNotVerified, invalidState, notFound } from '../../shared/errors.js';
+import {
+  deleteImageFromCloudinary,
+  uploadSchoolLogoToCloudinary,
+} from '../../shared/cloudinary.js';
+import { emailNotVerified, invalidState, notFound, validationError } from '../../shared/errors.js';
 import type { RequestMeta } from '../auth/auth.service.js';
 import type { AuthContext } from '../auth/auth.types.js';
 import { findSchoolById } from './school.repository.js';
@@ -47,6 +51,42 @@ export async function getSchool(auth: AuthContext) {
   return toSchoolProfile(school);
 }
 
+interface PreparedLogo {
+  url: string | null;
+  publicId: string | null;
+  /** Set only when a new remote asset was written and should be cleaned up on failure. */
+  uploadedPublicId: string | null;
+  /** Set when the previous remote asset should be deleted after a successful save. */
+  obsoletePublicId: string | null;
+}
+
+async function prepareSchoolLogo(
+  existing: School,
+  incoming: string | null | undefined,
+): Promise<PreparedLogo | null> {
+  if (incoming === undefined || incoming === existing.logoDataUrl) return null;
+  if (incoming === null) {
+    return {
+      url: null,
+      publicId: null,
+      uploadedPublicId: null,
+      obsoletePublicId: existing.logoPublicId,
+    };
+  }
+  if (!incoming.startsWith('data:image/')) {
+    throw validationError('Upload a new logo or remove the saved one.');
+  }
+
+  const asset = await uploadSchoolLogoToCloudinary(incoming, existing.id);
+  const publicIdChanged = asset.publicId !== existing.logoPublicId;
+  return {
+    url: asset.url,
+    publicId: asset.publicId,
+    uploadedPublicId: publicIdChanged ? asset.publicId : null,
+    obsoletePublicId: publicIdChanged ? existing.logoPublicId : null,
+  };
+}
+
 export async function updateSchool(
   auth: AuthContext,
   patch: UpdateSchoolInput,
@@ -65,22 +105,40 @@ export async function updateSchool(
 
   const values: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(patch)) {
-    if (value === undefined) continue;
+    if (key === 'logoDataUrl' || value === undefined) continue;
     values[key] = value === '' ? null : value;
   }
 
-  if (Object.keys(values).length === 0) {
-    return toSchoolProfile(existing);
+  let updated: School | undefined;
+  let logo: PreparedLogo | null = null;
+
+  try {
+    logo = await prepareSchoolLogo(existing, patch.logoDataUrl);
+    if (logo) {
+      values.logoDataUrl = logo.url;
+      values.logoPublicId = logo.publicId;
+    }
+
+    if (Object.keys(values).length === 0) {
+      return toSchoolProfile(existing);
+    }
+
+    [updated] = await db
+      .update(schools)
+      .set(values as unknown as Partial<typeof schools.$inferInsert>)
+      .where(eq(schools.id, auth.school.id))
+      .returning();
+    if (!updated) throw notFound('School not found.');
+  } catch (error) {
+    if (logo?.uploadedPublicId) {
+      await deleteImageFromCloudinary(logo.uploadedPublicId);
+    }
+    throw error;
   }
 
-  const [updated] = await db
-    .update(schools)
-    .set(values as unknown as Partial<typeof schools.$inferInsert>)
-    .where(eq(schools.id, auth.school.id))
-    .returning();
-  if (!updated) throw notFound('School not found.');
-
-
+  if (logo?.obsoletePublicId) {
+    await deleteImageFromCloudinary(logo.obsoletePublicId);
+  }
 
   return toSchoolProfile(updated);
 }
@@ -93,14 +151,27 @@ export async function updateSchoolLogo(
   const existing = await findSchoolById(auth.school.id);
   if (!existing) throw notFound('School not found.');
 
-  const [updated] = await db
-    .update(schools)
-    .set({ logoDataUrl: input.logoDataUrl })
-    .where(eq(schools.id, auth.school.id))
-    .returning();
-  if (!updated) throw notFound('School not found.');
+  const logo = await prepareSchoolLogo(existing, input.logoDataUrl);
+  if (!logo) return toSchoolProfile(existing);
 
+  let updated: School | undefined;
+  try {
+    [updated] = await db
+      .update(schools)
+      .set({ logoDataUrl: logo.url, logoPublicId: logo.publicId })
+      .where(eq(schools.id, auth.school.id))
+      .returning();
+    if (!updated) throw notFound('School not found.');
+  } catch (error) {
+    if (logo.uploadedPublicId) {
+      await deleteImageFromCloudinary(logo.uploadedPublicId);
+    }
+    throw error;
+  }
 
+  if (logo.obsoletePublicId) {
+    await deleteImageFromCloudinary(logo.obsoletePublicId);
+  }
 
   return toSchoolProfile(updated);
 }

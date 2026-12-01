@@ -37,7 +37,9 @@ export const schools = pgTable(
     /** Optional display-only identity label; not a branch management entity. */
     branchName: varchar('branch_name', { length: 120 }),
     logoKey: text('logo_key'),
+    /** Cloudinary URL for new uploads; older rows may still hold a data URL. */
     logoDataUrl: text('logo_data_url'),
+    logoPublicId: text('logo_public_id'),
     trustName: text('trust_name'),
     affiliatedBoard: text('affiliated_board'),
     registrationNumber: text('registration_number'),

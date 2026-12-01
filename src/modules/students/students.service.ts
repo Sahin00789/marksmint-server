@@ -10,8 +10,8 @@ import {
   type ImportRowError,
 } from '../../shared/bulk-import.js';
 import {
-  deletePhotoFromCloudinary,
-  uploadPhotoToCloudinary,
+  deleteImageFromCloudinary,
+  uploadStudentPhotoToCloudinary,
 } from '../../shared/cloudinary.js';
 import { isForeignKeyViolation, isUniqueViolation } from '../../shared/database.js';
 import {
@@ -411,7 +411,7 @@ export async function deleteStudent(
   }
 
   if (existing.photoPublicId) {
-    await deletePhotoFromCloudinary(existing.photoPublicId);
+    await deleteImageFromCloudinary(existing.photoPublicId);
   }
   return { id: studentId };
 }
@@ -463,7 +463,7 @@ export async function uploadStudentPhoto(
   meta: RequestMeta,
 ) {
   const existing = await requireStudent(auth.school.id, studentId);
-  const asset = await uploadPhotoToCloudinary(input.imageDataUrl, auth.school.id, studentId);
+  const asset = await uploadStudentPhotoToCloudinary(input.imageDataUrl, auth.school.id, studentId);
   const updated = await repo.updateStudent(db, auth.school.id, studentId, {
     photoUrl: asset.url,
     photoPublicId: asset.publicId,
@@ -471,7 +471,7 @@ export async function uploadStudentPhoto(
   });
   if (!updated) throw notFound('Student not found.');
   if (existing.photoPublicId && existing.photoPublicId !== asset.publicId) {
-    await deletePhotoFromCloudinary(existing.photoPublicId);
+    await deleteImageFromCloudinary(existing.photoPublicId);
   }
 
   return buildDetail(auth, updated, false);
@@ -489,7 +489,7 @@ export async function removeStudentPhoto(
     updatedAt: new Date(),
   });
   if (!updated) throw notFound('Student not found.');
-  await deletePhotoFromCloudinary(existing.photoPublicId);
+  await deleteImageFromCloudinary(existing.photoPublicId);
 
   return buildDetail(auth, updated, false);
 }
@@ -510,7 +510,7 @@ export async function uploadStudentPhotosBulk(
       const student = await repo.findStudent(auth.school.id, photo.studentId);
       if (!student) return { studentId: photo.studentId, message: 'Student not found.' };
 
-      const asset = await uploadPhotoToCloudinary(
+      const asset = await uploadStudentPhotoToCloudinary(
         photo.imageDataUrl,
         auth.school.id,
         photo.studentId,
@@ -523,7 +523,7 @@ export async function uploadStudentPhotosBulk(
       if (!row) return { studentId: photo.studentId, message: 'Student not found.' };
 
       if (student.photoPublicId && student.photoPublicId !== asset.publicId) {
-        await deletePhotoFromCloudinary(student.photoPublicId);
+        await deleteImageFromCloudinary(student.photoPublicId);
       }
       return null;
     } catch (error) {
