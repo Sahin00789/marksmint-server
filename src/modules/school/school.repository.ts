@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { db, type DbExecutor } from '../../db/db.js';
 import {
   gradingSchemeBands,
@@ -40,8 +40,35 @@ export async function findSchoolById(id: string): Promise<School | null> {
   return rows[0] ?? null;
 }
 
+/**
+ * Finds the school that already owns this public identity. A branch-less school
+ * occupies the bare name; a branched school occupies the `(name, branch)` pair.
+ * Comparison is case-insensitive and trimmed, matching the uniqueness indexes.
+ */
+export async function findSchoolIdentityConflict(
+  name: string,
+  branchName: string | null,
+  options: { excludeId?: string } = {},
+): Promise<School | null> {
+  const conditions = [sql`lower(btrim(${schools.name})) = ${name.trim().toLowerCase()}`];
+  if (branchName) {
+    conditions.push(
+      sql`lower(btrim(${schools.branchName})) = ${branchName.trim().toLowerCase()}`,
+    );
+  }
+  if (options.excludeId) conditions.push(ne(schools.id, options.excludeId));
+
+  const rows = await db
+    .select()
+    .from(schools)
+    .where(and(...conditions))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
 export interface CreateSchoolInput {
   name: string;
+  branchName: string | null;
   slug: string;
   email: string | null;
   timezone: string;
@@ -68,6 +95,7 @@ export async function createSchool(
     .insert(schools)
     .values({
       name: input.name,
+      branchName: input.branchName,
       slug: input.slug,
       email: input.email,
       timezone: input.timezone,

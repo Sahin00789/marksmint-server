@@ -138,6 +138,25 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
+  /** Live name/branch availability while the registration form is being filled. */
+  r.get(
+    '/auth/registration/school-identity',
+    {
+      schema: {
+        querystring: schemas.schoolIdentityQuerySchema,
+        response: { 200: schemas.schoolIdentityResponseSchema },
+      },
+      config: { rateLimit: { max: 300, timeWindow: '1 minute', keyGenerator: ipKey } },
+    },
+    async (request, reply) => {
+      const result = await service.checkSchoolIdentity(
+        request.query.schoolName,
+        request.query.branchName,
+      );
+      return reply.header('Cache-Control', 'no-store').send({ data: result });
+    },
+  );
+
   r.post(
     '/auth/register-school',
     {

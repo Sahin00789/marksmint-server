@@ -62,6 +62,15 @@ export const schools = pgTable(
   },
   (t) => [
     uniqueIndex('schools_slug_uq').on(t.slug),
+    // Same name is allowed only when a branch name is present; the (name, branch)
+    // pair must then be unique. Without a branch the name itself must be unique,
+    // because nothing else can tell two same-named schools apart.
+    uniqueIndex('schools_name_branch_uq')
+      .on(sql`lower(btrim(${t.name}))`, sql`lower(btrim(${t.branchName}))`)
+      .where(sql`${t.branchName} is not null and btrim(${t.branchName}) <> ''`),
+    uniqueIndex('schools_name_nobranch_uq')
+      .on(sql`lower(btrim(${t.name}))`)
+      .where(sql`${t.branchName} is null or btrim(${t.branchName}) = ''`),
     index('schools_status_idx').on(t.status),
     check('schools_name_len', sql`char_length(${t.name}) between 2 and 160`),
     check('schools_slug_regex', sql`${t.slug} ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'`),

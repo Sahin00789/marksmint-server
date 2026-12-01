@@ -20,6 +20,13 @@ export function isUniqueViolation(error: unknown): boolean {
   return findPostgresError(error)?.code === '23505';
 }
 
+/** Name of the violated unique constraint/index, or null when it is not a 23505. */
+export function uniqueViolationConstraint(error: unknown): string | null {
+  const pgError = findPostgresError(error);
+  if (pgError?.code !== '23505') return null;
+  return pgError.constraint_name ?? null;
+}
+
 export function isForeignKeyViolation(error: unknown): boolean {
   return findPostgresError(error)?.code === '23503';
 }

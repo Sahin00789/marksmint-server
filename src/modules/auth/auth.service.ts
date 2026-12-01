@@ -32,7 +32,18 @@ import {
 } from '../../shared/cloudinary.js';
 import { isValidSlug, slugify } from '../../shared/slug.js';
 import { addMinutes, isExpired } from '../../shared/time.js';
-import { findSchoolBySlug, createSchool, seedSchoolDefaults } from '../school/school.repository.js';
+import { uniqueViolationConstraint } from '../../shared/database.js';
+import {
+  createSchool,
+  findSchoolBySlug,
+  findSchoolIdentityConflict,
+  seedSchoolDefaults,
+} from '../school/school.repository.js';
+import {
+  isSchoolIdentityIndex,
+  normalizeSchoolBranch,
+  schoolIdentityDuplicate,
+} from '../school/school.identity.js';
 import { verifyGoogleIdToken } from './google.service.js';
 import { schoolSummary, userSummary } from './auth.mapper.js';
 import * as repo from './auth.repository.js';
@@ -194,6 +205,7 @@ async function resolveSlug(schoolName: string, requested: string | undefined): P
 export interface RegisterSchoolInput {
   registrationToken: string;
   schoolName: string;
+  branchName?: string;
   slug?: string;
   adminFullName: string;
   email: string;
@@ -305,6 +317,25 @@ export async function verifyRegistrationGoogleCode(
   };
 }
 
+/**
+ * Cheap availability probe for the registration form. Returns only booleans so
+ * it cannot be used to enumerate branch names.
+ */
+export async function checkSchoolIdentity(nameInput: string, branchInput?: string) {
+  const name = nameInput.trim();
+  const branchName = normalizeSchoolBranch(branchInput);
+
+  const [nameOwner, branchOwner] = await Promise.all([
+    findSchoolIdentityConflict(name, null),
+    branchName ? findSchoolIdentityConflict(name, branchName) : Promise.resolve(null),
+  ]);
+
+  return {
+    nameExists: nameOwner !== null,
+    branchExists: branchOwner !== null,
+  };
+}
+
 export async function registerSchool(
   input: RegisterSchoolInput,
   meta: RequestMeta,
@@ -325,47 +356,60 @@ export async function registerSchool(
     ]);
   }
 
+  const branchName = normalizeSchoolBranch(input.branchName);
+  if (await findSchoolIdentityConflict(input.schoolName, branchName)) {
+    throw schoolIdentityDuplicate(branchName);
+  }
+
   const slug = await resolveSlug(input.schoolName, input.slug);
   const verifiedAt = new Date();
 
-  const result = await db.transaction(async (tx) => {
-    const school = await createSchool(tx, {
-      name: input.schoolName.trim(),
-      slug,
-      email,
-      timezone: input.timezone?.trim() || DEFAULT_SCHOOL_TIMEZONE,
-      addressLine1: input.addressLine1.trim(),
-      addressLine2: input.addressLine2?.trim() || null,
-      city: input.city.trim(),
-      district: input.district.trim(),
-      block: input.block.trim(),
-      state: input.state.trim(),
-      postalCode: input.postalCode.trim(),
-      country: input.country?.trim() || 'India',
+  const result = await db
+    .transaction(async (tx) => {
+      const school = await createSchool(tx, {
+        name: input.schoolName.trim(),
+        branchName,
+        slug,
+        email,
+        timezone: input.timezone?.trim() || DEFAULT_SCHOOL_TIMEZONE,
+        addressLine1: input.addressLine1.trim(),
+        addressLine2: input.addressLine2?.trim() || null,
+        city: input.city.trim(),
+        district: input.district.trim(),
+        block: input.block.trim(),
+        state: input.state.trim(),
+        postalCode: input.postalCode.trim(),
+        country: input.country?.trim() || 'India',
+      });
+
+      const user = await repo.insertUser(tx, {
+        schoolId: school.id,
+        role: 'SCHOOL_ADMIN',
+        email,
+        googleId: ticket.method === 'GOOGLE' ? (ticket.googleId ?? null) : null,
+        fullName: input.adminFullName.trim(),
+        phone: input.phone?.trim() || null,
+        status: 'ACTIVE',
+        emailVerifiedAt: verifiedAt,
+      });
+
+      await seedSchoolDefaults(tx, { schoolId: school.id, createdBy: user.id });
+      const session = await issueSession(
+        tx,
+        { schoolId: school.id, userId: user.id, deviceId },
+        meta,
+      );
+
+      return { school, user, session };
+    })
+    .catch((error: unknown) => {
+      // The pre-check above is racy by nature; the partial unique indexes are
+      // the source of truth and should still surface as a duplicate.
+      if (isSchoolIdentityIndex(uniqueViolationConstraint(error))) {
+        throw schoolIdentityDuplicate(branchName);
+      }
+      throw error;
     });
-
-    const user = await repo.insertUser(tx, {
-      schoolId: school.id,
-      role: 'SCHOOL_ADMIN',
-      email,
-      googleId: ticket.method === 'GOOGLE' ? (ticket.googleId ?? null) : null,
-      fullName: input.adminFullName.trim(),
-      phone: input.phone?.trim() || null,
-      status: 'ACTIVE',
-      emailVerifiedAt: verifiedAt,
-    });
-
-    await seedSchoolDefaults(tx, { schoolId: school.id, createdBy: user.id });
-    const session = await issueSession(
-      tx,
-      { schoolId: school.id, userId: user.id, deviceId },
-      meta,
-    );
-
-
-
-    return { school, user, session };
-  });
 
   const response = {
     ...result.session,

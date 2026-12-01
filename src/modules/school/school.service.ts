@@ -6,9 +6,15 @@ import {
   uploadSchoolLogoToCloudinary,
 } from '../../shared/cloudinary.js';
 import { emailNotVerified, invalidState, notFound, validationError } from '../../shared/errors.js';
+import { uniqueViolationConstraint } from '../../shared/database.js';
 import type { RequestMeta } from '../auth/auth.service.js';
 import type { AuthContext } from '../auth/auth.types.js';
-import { findSchoolById } from './school.repository.js';
+import { findSchoolById, findSchoolIdentityConflict } from './school.repository.js';
+import {
+  isSchoolIdentityIndex,
+  normalizeSchoolBranch,
+  schoolIdentityDuplicate,
+} from './school.identity.js';
 import type { updateSchoolBodySchema, updateSettingsBodySchema } from './school.schemas.js';
 import type { z } from 'zod';
 
@@ -109,6 +115,22 @@ export async function updateSchool(
     values[key] = value === '' ? null : value;
   }
 
+  // Same name is allowed only when a branch name tells the schools apart.
+  // Check when the branch is added, changed or cleared; the uniqueness indexes
+  // remain the final arbiter for any identity change.
+  const nextBranch =
+    patch.branchName !== undefined
+      ? normalizeSchoolBranch(patch.branchName)
+      : normalizeSchoolBranch(existing.branchName);
+  if (
+    patch.branchName !== undefined &&
+    (await findSchoolIdentityConflict(patch.name ?? existing.name, nextBranch, {
+      excludeId: existing.id,
+    }))
+  ) {
+    throw schoolIdentityDuplicate(nextBranch);
+  }
+
   let updated: School | undefined;
   let logo: PreparedLogo | null = null;
 
@@ -132,6 +154,11 @@ export async function updateSchool(
   } catch (error) {
     if (logo?.uploadedPublicId) {
       await deleteImageFromCloudinary(logo.uploadedPublicId);
+    }
+    // Two requests can pass the pre-check at the same time; the index is the
+    // final arbiter and should still read as a duplicate, not a server error.
+    if (isSchoolIdentityIndex(uniqueViolationConstraint(error))) {
+      throw schoolIdentityDuplicate(nextBranch);
     }
     throw error;
   }

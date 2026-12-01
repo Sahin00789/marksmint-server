@@ -33,6 +33,13 @@ export const registerSchoolBodySchema = z
   .object({
     registrationToken: z.string().min(20).max(4096),
     schoolName: z.string().trim().min(2).max(160),
+    /** Optional label that lets two schools share a name. */
+    branchName: z
+      .string()
+      .trim()
+      .max(120)
+      .regex(/^[^\r\n]*$/, 'Branch name must be a single line.')
+      .optional(),
     slug: z.string().trim().min(3).max(60).optional(),
     adminFullName: z.string().trim().min(2).max(120),
     email: z.string().trim().toLowerCase().email(),
@@ -57,6 +64,28 @@ export const postalLookupQuerySchema = z
     pincode: z.string().trim().regex(/^\d{6}$/, 'Enter a valid 6-digit PIN code.'),
   })
   .strict();
+
+/** Live availability probe used while the registration form is being filled. */
+export const schoolIdentityQuerySchema = z
+  .object({
+    schoolName: z.string().trim().min(2).max(160),
+    branchName: z
+      .string()
+      .trim()
+      .max(120)
+      .regex(/^[^\r\n]*$/, 'Branch name must be a single line.')
+      .optional(),
+  })
+  .strict();
+
+export const schoolIdentityResponseSchema = z.object({
+  data: z.object({
+    /** Any school already uses this name, with or without a branch. */
+    nameExists: z.boolean(),
+    /** Only meaningful when a branch name was supplied. */
+    branchExists: z.boolean(),
+  }),
+});
 
 const postalOfficeSchema = z.object({
   Name: z.string(),
