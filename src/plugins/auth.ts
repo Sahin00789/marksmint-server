@@ -1,5 +1,5 @@
 import type { FastifyReply, FastifyRequest, preHandlerHookHandler } from 'fastify';
-import { env } from '../config/env.js';
+import { appOrigins } from '../config/env.js';
 import {
   accountInactive,
   authRequired,
@@ -54,10 +54,10 @@ export const requireVerifiedEmail: preHandlerHookHandler = async (request) => {
   if (request.auth.user.emailVerifiedAt === null) throw emailNotVerified();
 };
 
-/** Cookie-authenticated endpoints must come from the configured client origin. */
+/** Cookie-authenticated endpoints must come from a configured client origin. */
 export function assertTrustedOrigin(request: FastifyRequest): void {
   const origin = request.headers.origin;
-  if (!origin || origin !== env.APP_ORIGIN) {
+  if (!origin || !appOrigins.includes(origin)) {
     throw originInvalid();
   }
 }

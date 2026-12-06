@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { env } from '../../config/env.js';
+import { env, primaryAppOrigin } from '../../config/env.js';
 import { db } from '../../db/db.js';
 import {
   generateCsrfToken,
@@ -244,7 +244,7 @@ export async function startRegistrationEmailVerification(
 
   queueMail({
     to: email,
-    ...registrationOtpEmail(code, `${env.APP_ORIGIN}/auth/register`),
+    ...registrationOtpEmail(code, `${primaryAppOrigin}/auth/register`),
   });
 
   return {
@@ -425,8 +425,8 @@ export async function registerSchool(
     ...schoolAdminWelcomeEmail({
       adminName: result.user.fullName,
       schoolName: result.school.name,
-      loginUrl: `${env.APP_ORIGIN}/auth/login`,
-      dashboardUrl: `${env.APP_ORIGIN}/schooladmin`,
+      loginUrl: `${primaryAppOrigin}/auth/login`,
+      dashboardUrl: `${primaryAppOrigin}/schooladmin`,
     }),
   });
 
@@ -470,7 +470,7 @@ export async function startLoginEmailOtp(
 
   queueMail({
     to: normalizedEmail,
-    ...loginOtpEmail(code, `${env.APP_ORIGIN}/auth/login`),
+    ...loginOtpEmail(code, `${primaryAppOrigin}/auth/login`),
   });
 
   return {
@@ -901,7 +901,7 @@ export async function resendVerification(email: string, meta: RequestMeta): Prom
 
   });
 
-  const link = `${env.APP_ORIGIN}/verify-email?token=${verification.token}`;
+  const link = `${primaryAppOrigin}/verify-email?token=${verification.token}`;
   queueMail({ to: found.user.email, ...verificationEmail(link), sensitiveLink: link });
 }
 

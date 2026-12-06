@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { db } from '../../db/db.js';
-import { env } from '../../config/env.js';
+import { primaryAppOrigin } from '../../config/env.js';
 import { type User } from '../../db/schema/index.js';
 import { isUniqueViolation } from '../../shared/database.js';
 import { duplicate, forbidden, invalidState, notFound } from '../../shared/errors.js';
@@ -124,7 +124,7 @@ export async function createTeacher(
       ...teacherWelcomeEmail({
         schoolName: auth.school.name,
         teacherName: input.fullName,
-        loginUrl: `${env.APP_ORIGIN}/auth/login`,
+        loginUrl: `${primaryAppOrigin}/auth/login`,
       }),
     });
 

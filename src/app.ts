@@ -6,7 +6,7 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
-import { env, isDevelopment, isTest } from './config/env.js';
+import { appOrigins, env, isDevelopment, isTest } from './config/env.js';
 import { hashIp } from './shared/crypto.js';
 import { authenticate, requireAdmin, requireVerifiedEmail } from './plugins/auth.js';
 import { registerErrorHandler } from './plugins/error-handler.js';
@@ -114,7 +114,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(cookie, { secret: env.COOKIE_SECRET });
   await app.register(websocket);
   await app.register(cors, {
-    origin: env.APP_ORIGIN,
+    origin: appOrigins,
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: [

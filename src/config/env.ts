@@ -16,7 +16,23 @@ const envSchema = z.object({
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
   COOKIE_SECRET: z.string().min(32, 'COOKIE_SECRET must be at least 32 characters'),
   IP_HASH_PEPPER: z.string().min(16, 'IP_HASH_PEPPER must be at least 16 characters'),
-  APP_ORIGIN: z.string().url().default('http://localhost:5173'),
+  // Comma-separated list of allowed frontend origins. First is the canonical origin.
+  APP_ORIGIN: z
+    .string()
+    .min(1)
+    .default('http://localhost:5173')
+    .refine(
+      (value) =>
+        value.split(',').every((origin) => {
+          try {
+            new URL(origin.trim());
+            return true;
+          } catch {
+            return false;
+          }
+        }),
+      'APP_ORIGIN must be a valid URL or comma-separated list of URLs',
+    ),
   // Keep "strict" when the client and API share a registrable domain. Set
   // "none" only when they are on unrelated sites and both use HTTPS.
   COOKIE_SAME_SITE: z.enum(['strict', 'lax', 'none']).default('strict'),
@@ -73,6 +89,9 @@ if (!parsed.success) {
 }
 
 export const env: Env = parsed.data;
+
+export const appOrigins: string[] = env.APP_ORIGIN.split(',').map((s) => s.trim()).filter(Boolean);
+export const primaryAppOrigin: string = appOrigins[0] ?? 'http://localhost:5173';
 
 export const isProduction = env.NODE_ENV === 'production';
 export const isTest = env.NODE_ENV === 'test';
