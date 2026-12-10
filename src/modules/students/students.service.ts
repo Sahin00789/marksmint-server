@@ -318,6 +318,34 @@ export async function getStudentSubjects(auth: AuthContext, studentId: string) {
   };
 }
 
+export async function listClassOptionalSubjects(
+  auth: AuthContext,
+  input: { academicYearId: string; classId: string },
+) {
+  const [year, schoolClass] = await Promise.all([
+    findYear(auth.school.id, input.academicYearId),
+    findClass(auth.school.id, input.classId),
+  ]);
+  const [options, registrations] = await Promise.all([
+    repo.listClassSubjectOptions(auth.school.id, year.id, schoolClass.id),
+    repo.listRegistrationsForClass(auth.school.id, year.id, schoolClass.id),
+  ]);
+  return {
+    subjects: options.map((row) => ({
+      subjectId: row.subjectId,
+      subjectName: row.subjectName,
+      subjectCode: row.subjectCode,
+      isOptional: row.isOptional,
+      displayOrder: row.displayOrder,
+    })),
+    registrations: registrations.map((row) => ({
+      studentId: row.studentId,
+      subjectId: row.subjectId,
+      status: row.status,
+    })),
+  };
+}
+
 export async function updateStudentSubjects(
   auth: AuthContext,
   studentId: string,

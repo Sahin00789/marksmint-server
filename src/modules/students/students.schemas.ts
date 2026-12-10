@@ -144,6 +144,32 @@ export const studentSubjectsSchema = z.object({
 });
 export const studentSubjectsResponseSchema = z.object({ data: studentSubjectsSchema });
 
+export const classOptionalSubjectsQuerySchema = z.object({
+  academicYearId: uuidSchema,
+  classId: uuidSchema,
+});
+
+export const classOptionalSubjectsResponseSchema = z.object({
+  data: z.object({
+    subjects: z.array(
+      z.object({
+        subjectId: z.string().uuid(),
+        subjectName: z.string(),
+        subjectCode: z.string(),
+        isOptional: z.boolean(),
+        displayOrder: z.number().int(),
+      }),
+    ),
+    registrations: z.array(
+      z.object({
+        studentId: z.string().uuid(),
+        subjectId: z.string().uuid(),
+        status: z.enum(['ACTIVE', 'DROPPED']),
+      }),
+    ),
+  }),
+});
+
 export const deactivateStudentBodySchema = z
   .object({
     reason: z.string().trim().min(3).max(500),

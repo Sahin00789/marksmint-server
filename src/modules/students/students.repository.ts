@@ -345,6 +345,40 @@ export function listRegistrations(
     .orderBy(asc(subjects.name));
 }
 
+export interface ClassRegistrationRow extends RegistrationRow {
+  studentId: string;
+}
+
+export function listRegistrationsForClass(
+  schoolId: string,
+  academicYearId: string,
+  classId: string,
+): Promise<ClassRegistrationRow[]> {
+  return db
+    .select({
+      id: studentSubjectRegistrations.id,
+      studentId: studentSubjectRegistrations.studentId,
+      subjectId: subjects.id,
+      subjectName: subjects.name,
+      subjectCode: subjects.code,
+      status: studentSubjectRegistrations.status,
+      registeredOn: studentSubjectRegistrations.registeredOn,
+    })
+    .from(studentSubjectRegistrations)
+    .innerJoin(
+      subjects,
+      and(eq(subjects.id, studentSubjectRegistrations.subjectId), eq(subjects.schoolId, schoolId)),
+    )
+    .where(
+      and(
+        eq(studentSubjectRegistrations.schoolId, schoolId),
+        eq(studentSubjectRegistrations.academicYearId, academicYearId),
+        eq(studentSubjectRegistrations.classId, classId),
+      ),
+    )
+    .orderBy(asc(subjects.name));
+}
+
 export async function upsertRegistration(
   executor: DbExecutor,
   values: typeof studentSubjectRegistrations.$inferInsert,

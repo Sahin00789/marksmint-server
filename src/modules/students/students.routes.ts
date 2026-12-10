@@ -160,6 +160,22 @@ export const studentRoutes: FastifyPluginAsync = async (app) => {
   );
 
   r.get(
+    '/students/optional-subjects',
+    {
+      preHandler: [app.authenticate, app.requireAdmin],
+      schema: {
+        querystring: schemas.classOptionalSubjectsQuerySchema,
+        response: { 200: schemas.classOptionalSubjectsResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      return reply.send({
+        data: await service.listClassOptionalSubjects(authOf(request), request.query),
+      });
+    },
+  );
+
+  r.get(
     '/students/:id/subjects',
     {
       preHandler: [app.authenticate, app.requireAdmin],
