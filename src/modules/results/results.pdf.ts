@@ -247,15 +247,6 @@ function formatDate(value: string | null | undefined): string {
   return `${day} ${MONTHS[month - 1] ?? ''} ${year}`.trim();
 }
 
-function initials(value: string | null | undefined, max = 2): string {
-  const words = ascii(value).split(/\s+/).filter((word) => /[A-Za-z]/.test(word));
-  if (words.length === 0) return 'MM';
-  return words
-    .slice(0, max)
-    .map((word) => word[0]!.toUpperCase())
-    .join('');
-}
-
 function statusLabel(outcome: string | null | undefined): string {
   const value = ascii(outcome).toUpperCase();
   if (value === 'ABSENT') return 'ABSENT';
@@ -418,13 +409,7 @@ export function buildResultPdf(data: ResultPdfInput): Buffer {
       });
     });
     text(stream, 312, 649, 7.5, 'ADDRESS', 'F2', MUTED);
-    text(stream, 405, 649, 9, fit(data.address, 18), 'F1', NAVY);
-
-    const photoX = PAGE_WIDTH - MARGIN - 52;
-    rect(stream, photoX, 634, 46, 54, WHITE, BORDER, 0.7);
-    circle(stream, photoX + 23, 661, 15, BORDER, 0.7);
-    centerText(stream, photoX + 23, 657, 10, initials(data.studentName), 'F2', MUTED);
-    centerText(stream, photoX + 23, 638, 6.5, 'PHOTO', 'F1', MUTED);
+    text(stream, 405, 649, 9, fit(data.address, 34), 'F1', NAVY);
   }
 
   beginPage(false);
