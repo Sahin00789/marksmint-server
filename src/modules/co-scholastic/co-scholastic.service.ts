@@ -9,6 +9,7 @@ import * as repo from './co-scholastic.repository.js';
 import type {
   createClassCoScholasticActivityBodySchema,
   createCoScholasticActivityBodySchema,
+  saveClassCoScholasticActivitiesBodySchema,
   saveStudentCoScholasticRecordsBodySchema,
   updateClassCoScholasticActivityBodySchema,
   updateCoScholasticActivityBodySchema,
@@ -219,6 +220,78 @@ export async function createClassActivity(
   }
 }
 
+/** Applies the full class activity selection in one transaction. */
+export async function saveClassActivities(
+  auth: AuthContext,
+  classId: string,
+  input: z.infer<typeof saveClassCoScholasticActivitiesBodySchema>,
+  meta: RequestMeta,
+) {
+  const [year, schoolClass, existingRows] = await Promise.all([
+    requireYear(auth.school.id, input.academicYearId),
+    requireClass(auth.school.id, classId),
+    repo.listClassActivityEntities(db, auth.school.id, classId, input.academicYearId),
+  ]);
+  if (year.status === 'CLOSED') throw invalidState('Closed academic years are read-only.');
+  if (schoolClass.status !== 'ACTIVE') throw invalidState('Archived classes cannot be changed.');
+
+  const desired = new Map<string, number>();
+  input.activities.forEach((item, index) => {
+    if (!desired.has(item.activityId)) desired.set(item.activityId, item.displayOrder ?? index);
+  });
+
+  if (desired.size > 0) {
+    const activities = await repo.findActivitiesByIds(auth.school.id, [...desired.keys()]);
+    const byId = new Map(activities.map((row) => [row.id, row]));
+    for (const activityId of desired.keys()) {
+      const activity = byId.get(activityId);
+      if (!activity) throw notFound('Co-curricular activity not found.');
+      if (activity.status !== 'ACTIVE') throw invalidState('Archived activities cannot be added.');
+    }
+  }
+
+  const existingByActivity = new Map(existingRows.map((row) => [row.activityId, row]));
+  const toInsert = [...desired.entries()].filter(
+    ([activityId]) => !existingByActivity.has(activityId),
+  );
+  const toUpdate = [...desired.entries()].filter(([activityId, displayOrder]) => {
+    const existing = existingByActivity.get(activityId);
+    return existing && existing.displayOrder !== displayOrder;
+  });
+  const toRemove = existingRows.filter((row) => !desired.has(row.activityId));
+
+  await db.transaction(async (tx) => {
+    if (toInsert.length > 0) {
+      await repo.insertClassActivitiesBatch(
+        tx,
+        toInsert.map(([activityId, displayOrder]) => ({
+          schoolId: auth.school.id,
+          academicYearId: year.id,
+          classId,
+          activityId,
+          displayOrder,
+          createdBy: auth.user.id,
+        })),
+      );
+    }
+    for (const [activityId, displayOrder] of toUpdate) {
+      const existing = existingByActivity.get(activityId)!;
+      await repo.updateClassActivity(tx, auth.school.id, existing.id, { displayOrder });
+    }
+    if (toRemove.length > 0) {
+      await repo.deleteClassActivitiesByIds(
+        tx,
+        auth.school.id,
+        toRemove.map((row) => row.id),
+      );
+    }
+  });
+
+  return (await repo.listClassActivities(auth.school.id, classId, input.academicYearId)).map(
+    serializeClassActivity,
+  );
+}
+
 export async function updateClassActivity(
   auth: AuthContext,
   id: string,
@@ -387,9 +460,8 @@ export async function saveStudentRecords(
   });
 
   if (values.length > 0) {
-    await db.transaction(async (tx) => {
-      for (const value of values) await repo.upsertStudentRecord(tx, value);
-    });
+    // One multi-row upsert instead of one round-trip per imported grade.
+    await repo.upsertStudentRecords(db, values);
   }
 
   const created = values.filter(

@@ -179,6 +179,35 @@ export async function listTargetStudentIds(
   return rows.map((row) => row.studentId);
 }
 
+/**
+ * Moves many students into the target year with one UPDATE ... FROM (VALUES)
+ * instead of three statements per student.
+ */
+export async function bulkUpdateStudentPlacements(
+  executor: DbExecutor,
+  schoolId: string,
+  academicYearId: string,
+  placements: Array<{ studentId: string; classId: string; rollNumber: string }>,
+): Promise<void> {
+  if (placements.length === 0) return;
+  const values = sql.join(
+    placements.map(
+      (row) => sql`(${row.studentId}::uuid, ${row.classId}::uuid, ${row.rollNumber}::text)`,
+    ),
+    sql`, `,
+  );
+  await executor.execute(sql`
+    update ${students}
+    set academic_year_id = ${academicYearId}::uuid,
+        class_id = v.class_id,
+        roll_number = v.roll_number,
+        updated_at = now()
+    from (values ${values}) as v(student_id, class_id, roll_number)
+    where ${students}.id = v.student_id
+      and ${students}.school_id = ${schoolId}::uuid
+  `);
+}
+
 export async function hasStudentInYear(
   executor: DbExecutor,
   schoolId: string,

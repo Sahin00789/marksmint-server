@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
@@ -31,6 +33,12 @@ import { serverStatusRoutes } from './modules/server-status/server-status.routes
 import { studentRoutes } from './modules/students/students.routes.js';
 import { subjectRoutes } from './modules/subjects/subjects.routes.js';
 import { teacherRoutes } from './modules/teachers/teachers.routes.js';
+
+const gzipAsync = promisify(gzip);
+
+/** JSON/text responses above this size are gzipped when the client allows it. */
+const COMPRESSION_MIN_BYTES = 1_024;
+const COMPRESSIBLE_TYPE = /(?:json|javascript|text\/|xml|svg)/i;
 
 function loggerOptions(): FastifyServerOptions['logger'] {
   if (isTest) return false;
@@ -107,6 +115,34 @@ export async function buildApp(): Promise<FastifyInstance> {
       reply.header('Pragma', 'no-cache');
     }
     return payload;
+  });
+
+  // Built-in gzip so large JSON payloads (rosters, result sheets) leave the
+  // server much smaller without pulling in another dependency. Only applies to
+  // text-like bodies, never to already-encoded or binary responses.
+  app.addHook('onSend', async (request, reply, payload) => {
+    if (request.method === 'HEAD') return payload;
+    if (reply.getHeader('content-encoding')) return payload;
+    const accept = request.headers['accept-encoding'];
+    if (typeof accept !== 'string' || !/\bgzip\b/i.test(accept)) return payload;
+
+    const contentType = reply.getHeader('content-type');
+    if (typeof contentType !== 'string' || !COMPRESSIBLE_TYPE.test(contentType)) return payload;
+
+    let body: Buffer;
+    if (typeof payload === 'string') body = Buffer.from(payload);
+    else if (Buffer.isBuffer(payload)) body = payload;
+    else return payload;
+
+    if (body.length < COMPRESSION_MIN_BYTES) return payload;
+
+    const compressed = await gzipAsync(body);
+    if (compressed.length >= body.length) return payload;
+
+    reply.header('Content-Encoding', 'gzip');
+    reply.header('Vary', 'Accept-Encoding');
+    reply.header('Content-Length', compressed.length);
+    return compressed;
   });
 
   registerErrorHandler(app);

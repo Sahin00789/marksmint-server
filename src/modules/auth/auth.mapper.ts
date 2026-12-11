@@ -17,8 +17,10 @@ export function toAuthContext(context: SessionContext): AuthContext {
       designation: context.user.designation,
       qualification: context.user.qualification,
       address: context.user.address,
-      photoDataUrl: context.user.photoDataUrl,
-      signatureDataUrl: context.user.signatureDataUrl,
+      // Image fields are intentionally not loaded on the hot auth path. Routes
+      // that need them (e.g. GET /auth/me) read the full row explicitly.
+      photoDataUrl: null,
+      signatureDataUrl: null,
     },
     school: {
       id: context.school.id,
@@ -28,7 +30,7 @@ export function toAuthContext(context: SessionContext): AuthContext {
       branchName: context.school.branchName,
       udiseCode: context.school.udiseCode,
       logoKey: context.school.logoKey,
-      logoDataUrl: context.school.logoDataUrl,
+      logoDataUrl: null,
       timezone: context.school.timezone,
       status: context.school.status,
     },

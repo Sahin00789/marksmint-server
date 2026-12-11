@@ -119,6 +119,27 @@ export const classRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
+  r.put(
+    '/classes/:id/subjects',
+    {
+      preHandler: [app.authenticate, app.requireAdmin],
+      schema: {
+        params: schemas.classIdParamsSchema,
+        body: schemas.saveClassSubjectsBodySchema,
+        response: { 200: schemas.classSubjectListResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      const result = await service.saveClassSubjects(
+        authOf(request),
+        request.params.id,
+        request.body,
+        requestMeta(request),
+      );
+      return reply.send({ data: result });
+    },
+  );
+
   r.patch(
     '/class-subjects/:id',
     {

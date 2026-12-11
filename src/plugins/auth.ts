@@ -9,6 +9,7 @@ import {
   sessionRevoked,
 } from '../shared/errors.js';
 import { isExpired } from '../shared/time.js';
+import { getCachedAuth, setCachedAuth } from '../shared/auth-cache.js';
 import { toAuthContext } from '../modules/auth/auth.mapper.js';
 import * as repo from '../modules/auth/auth.repository.js';
 import {
@@ -20,9 +21,10 @@ import {
 } from '../modules/auth/auth.tokens.js';
 
 /**
- * Every request re-loads the session, user, school and role from the database.
  * The access token contributes only a user id and session id; it never carries
- * role or tenant claims that the client could influence.
+ * role or tenant claims that the client could influence. The database row is
+ * re-read on a miss, then cached for a couple of seconds so one page load does
+ * not repeat the session/user/school join for every request.
  */
 export const authenticate: preHandlerHookHandler = async (request) => {
   const header = request.headers.authorization;
@@ -33,6 +35,13 @@ export const authenticate: preHandlerHookHandler = async (request) => {
   if (!token) throw authRequired();
 
   const claims = await verifyAccessToken(token);
+
+  const cached = getCachedAuth(claims.sessionId, claims.userId);
+  if (cached) {
+    request.auth = cached;
+    return;
+  }
+
   const context = await repo.findSessionContext(claims.sessionId, claims.userId);
   if (!context) throw sessionRevoked();
   if (context.session.revokedAt !== null) throw sessionRevoked();
@@ -41,7 +50,9 @@ export const authenticate: preHandlerHookHandler = async (request) => {
     throw accountInactive();
   }
 
-  request.auth = toAuthContext(context);
+  const auth = toAuthContext(context);
+  setCachedAuth(claims.sessionId, claims.userId, auth);
+  request.auth = auth;
 };
 
 export const requireAdmin: preHandlerHookHandler = async (request) => {

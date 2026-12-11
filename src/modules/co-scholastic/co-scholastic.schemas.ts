@@ -93,6 +93,23 @@ export const updateClassCoScholasticActivityBodySchema = z
   })
   .strict();
 
+/** Reconciles the activities assigned to a class in one request. */
+export const saveClassCoScholasticActivitiesBodySchema = z
+  .object({
+    academicYearId: uuidSchema,
+    activities: z
+      .array(
+        z
+          .object({
+            activityId: uuidSchema,
+            displayOrder: z.number().int().min(0).max(32767).optional(),
+          })
+          .strict(),
+      )
+      .max(100),
+  })
+  .strict();
+
 export const classCoScholasticActivityIdParamsSchema = z.object({ id: uuidSchema });
 export const classIdParamsSchema = z.object({ id: uuidSchema });
 

@@ -3,6 +3,7 @@ import { db } from '../../db/db.js';
 import { primaryAppOrigin } from '../../config/env.js';
 import { type User } from '../../db/schema/index.js';
 import { isUniqueViolation } from '../../shared/database.js';
+import { invalidateUserAuth } from '../../shared/auth-cache.js';
 import { duplicate, forbidden, invalidState, notFound } from '../../shared/errors.js';
 import { queueMail, teacherWelcomeEmail } from '../../shared/mailer.js';
 import { meta as pageMeta, parsePagination } from '../../shared/pagination.js';
@@ -191,6 +192,7 @@ export async function deactivateTeacher(
     }
 
   });
+  invalidateUserAuth(id);
   return toTeacher(await requireTeacher(auth.school.id, id));
 }
 
@@ -221,7 +223,7 @@ export async function revokeTeacherSessions(
 ) {
   const teacher = await requireTeacher(auth.school.id, id);
   await repo.revokeTeacherSessions(db, auth.school.id, id, input.reason);
-
+  invalidateUserAuth(id);
 }
 
 export async function getTeacherAssignments(

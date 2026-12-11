@@ -32,6 +32,7 @@ import {
 } from '../../shared/cloudinary.js';
 import { isValidSlug, slugify } from '../../shared/slug.js';
 import { addMinutes, isExpired } from '../../shared/time.js';
+import { clearAuthCache, invalidateAuthSession, invalidateUserAuth } from '../../shared/auth-cache.js';
 import { uniqueViolationConstraint } from '../../shared/database.js';
 import {
   createSchool,
@@ -140,6 +141,7 @@ async function issueSession(
   // on the next authenticated request, not just its old refresh token.
   if (existing) {
     await repo.revokeSession(executor, existing.id, 'REPLACED_BY_NEW_SIGNIN');
+    invalidateAuthSession(existing.id);
   }
 
   const session = await repo.insertSession(executor, {
@@ -692,7 +694,12 @@ export async function refresh(
     },
   );
 
-  if (outcome instanceof AppError) throw outcome;
+  if (outcome instanceof AppError) {
+    // Error paths above may have revoked the session family or detected a
+    // mismatch; drop any warm auth entries so the next request re-validates.
+    clearAuthCache();
+    throw outcome;
+  }
   return outcome;
 }
 
@@ -731,14 +738,20 @@ export async function logout(
 
 
   });
+  invalidateUserAuth(auth.user.id);
 }
 
 export async function me(auth: AuthContext) {
-  const activeYear = await repo.findActiveAcademicYear(auth.school.id);
+  // The request-level auth context deliberately omits profile images, so load
+  // the full pair here for the one endpoint that returns the profile payload.
+  const [activeYear, full] = await Promise.all([
+    repo.findActiveAcademicYear(auth.school.id),
+    repo.findUserById(auth.user.id),
+  ]);
   const isAdmin = auth.user.role === 'SCHOOL_ADMIN';
   return {
-    user: userSummary(auth.user),
-    school: schoolSummary(auth.school),
+    user: userSummary(full?.user ?? auth.user),
+    school: schoolSummary(full?.school ?? auth.school),
     activeAcademicYear: activeYear
       ? {
           id: activeYear.id,
@@ -929,6 +942,7 @@ export async function revokeSession(
     await repo.revokeSession(tx, session.id, 'USER_REVOKED');
 
   });
+  invalidateAuthSession(session.id);
 }
 
 export async function revokeSessions(
@@ -944,4 +958,5 @@ export async function revokeSessions(
 
 
   });
+  invalidateUserAuth(auth.user.id);
 }

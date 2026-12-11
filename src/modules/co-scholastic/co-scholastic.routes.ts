@@ -124,6 +124,27 @@ export const coScholasticRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
+  r.put(
+    '/classes/:id/co-scholastic-activities',
+    {
+      preHandler: [app.authenticate, app.requireAdmin],
+      schema: {
+        params: schemas.classIdParamsSchema,
+        body: schemas.saveClassCoScholasticActivitiesBodySchema,
+        response: { 200: schemas.classCoScholasticActivityListResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      const result = await service.saveClassActivities(
+        authOf(request),
+        request.params.id,
+        request.body,
+        requestMeta(request),
+      );
+      return reply.send({ data: result });
+    },
+  );
+
   r.patch(
     '/class-co-scholastic-activities/:id',
     {

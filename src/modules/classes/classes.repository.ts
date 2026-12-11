@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, ne } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { db, type DbExecutor } from '../../db/db.js';
 import {
   academicYears,
@@ -125,6 +125,71 @@ export function listClassSubjects(
       ),
     )
     .orderBy(asc(classSubjects.displayOrder), asc(subjects.name));
+}
+
+/** Raw rows for one class/year, used to reconcile a whole curriculum in one call. */
+export function listClassSubjectEntities(
+  executor: DbExecutor,
+  schoolId: string,
+  classId: string,
+  academicYearId: string,
+): Promise<ClassSubject[]> {
+  return executor
+    .select()
+    .from(classSubjects)
+    .where(
+      and(
+        eq(classSubjects.schoolId, schoolId),
+        eq(classSubjects.classId, classId),
+        eq(classSubjects.academicYearId, academicYearId),
+      ),
+    )
+    .orderBy(asc(classSubjects.displayOrder));
+}
+
+export async function insertClassSubjectsBatch(
+  executor: DbExecutor,
+  values: (typeof classSubjects.$inferInsert)[],
+): Promise<ClassSubject[]> {
+  if (values.length === 0) return [];
+  return executor.insert(classSubjects).values(values).returning();
+}
+
+export async function deleteClassSubjectsByIds(
+  executor: DbExecutor,
+  schoolId: string,
+  ids: string[],
+): Promise<number> {
+  if (ids.length === 0) return 0;
+  const rows = await executor
+    .delete(classSubjects)
+    .where(and(eq(classSubjects.schoolId, schoolId), inArray(classSubjects.id, ids)))
+    .returning({ id: classSubjects.id });
+  return rows.length;
+}
+
+/** One grouped query so a curriculum reconcile can check every removal at once. */
+export async function countActiveRegistrationsBySubject(
+  schoolId: string,
+  academicYearId: string,
+  classId: string,
+): Promise<Map<string, number>> {
+  const rows = await db
+    .select({
+      subjectId: studentSubjectRegistrations.subjectId,
+      count: sql<number>`count(*)::int`,
+    })
+    .from(studentSubjectRegistrations)
+    .where(
+      and(
+        eq(studentSubjectRegistrations.schoolId, schoolId),
+        eq(studentSubjectRegistrations.academicYearId, academicYearId),
+        eq(studentSubjectRegistrations.classId, classId),
+        eq(studentSubjectRegistrations.status, 'ACTIVE'),
+      ),
+    )
+    .groupBy(studentSubjectRegistrations.subjectId);
+  return new Map(rows.map((row) => [row.subjectId, row.count]));
 }
 
 export async function findClassSubject(

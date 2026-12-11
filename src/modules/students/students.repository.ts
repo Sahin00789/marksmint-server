@@ -91,6 +91,17 @@ export async function listStudents(
   return { rows, total: countRow[0]?.count ?? 0 };
 }
 
+export async function findStudentsByIds(
+  schoolId: string,
+  ids: string[],
+): Promise<Student[]> {
+  if (ids.length === 0) return [];
+  return db
+    .select()
+    .from(students)
+    .where(and(eq(students.schoolId, schoolId), inArray(students.id, ids)));
+}
+
 export async function findStudent(schoolId: string, id: string): Promise<Student | null> {
   const [row] = await db
     .select()
@@ -394,6 +405,79 @@ export async function upsertRegistration(
         studentSubjectRegistrations.subjectId,
       ],
       set: { status: 'ACTIVE', classId: values.classId, updatedAt: new Date() },
+    });
+}
+
+/** One UPDATE for the whole spreadsheet import instead of one per matched row. */
+export async function bulkUpdateImportedStudents(
+  executor: DbExecutor,
+  schoolId: string,
+  rows: Array<{
+    studentId: string;
+    fullName: string;
+    dateOfBirth: string;
+    gender: 'MALE' | 'FEMALE' | 'OTHER';
+    guardianName: string;
+    guardianMobile: string | null;
+    email: string | null;
+    address: string | null;
+  }>,
+): Promise<void> {
+  if (rows.length === 0) return;
+  const ids = rows.map((row) => row.studentId);
+  const fullNames = rows.map((row) => row.fullName);
+  const datesOfBirth = rows.map((row) => row.dateOfBirth);
+  const genders = rows.map((row) => row.gender);
+  const guardianNames = rows.map((row) => row.guardianName);
+  const guardianMobiles = rows.map((row) => row.guardianMobile);
+  const emails = rows.map((row) => row.email);
+  const addresses = rows.map((row) => row.address);
+  await executor.execute(sql`
+    update ${students} as s
+    set full_name = u.full_name,
+        date_of_birth = u.date_of_birth,
+        gender = u.gender::gender,
+        guardian_name = u.guardian_name,
+        guardian_mobile = u.guardian_mobile,
+        email = u.email,
+        address = u.address,
+        updated_at = now()
+    from (
+      select * from unnest(
+        ${ids}::uuid[],
+        ${fullNames}::text[],
+        ${datesOfBirth}::date[],
+        ${genders}::text[],
+        ${guardianNames}::text[],
+        ${guardianMobiles}::text[],
+        ${emails}::text[],
+        ${addresses}::text[]
+      ) as t(id, full_name, date_of_birth, gender, guardian_name, guardian_mobile, email, address)
+    ) as u
+    where s.id = u.id and s.school_id = ${schoolId}::uuid
+  `);
+}
+
+export async function upsertRegistrationsBatch(
+  executor: DbExecutor,
+  values: (typeof studentSubjectRegistrations.$inferInsert)[],
+): Promise<void> {
+  if (values.length === 0) return;
+  await executor
+    .insert(studentSubjectRegistrations)
+    .values(values)
+    .onConflictDoUpdate({
+      target: [
+        studentSubjectRegistrations.schoolId,
+        studentSubjectRegistrations.studentId,
+        studentSubjectRegistrations.academicYearId,
+        studentSubjectRegistrations.subjectId,
+      ],
+      set: {
+        status: 'ACTIVE',
+        classId: sql`excluded.class_id`,
+        updatedAt: new Date(),
+      },
     });
 }
 

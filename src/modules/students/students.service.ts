@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/db.js';
 import { academicYears, classes, type NewStudent, type Student } from '../../db/schema/index.js';
 import {
@@ -35,6 +35,7 @@ import {
   type deleteStudentBodySchema,
   type reactivateStudentBodySchema,
   type updateStudentBodySchema,
+  type updateStudentSubjectsBatchBodySchema,
   type updateStudentSubjectsBodySchema,
   type uploadStudentPhotoBodySchema,
 } from './students.schemas.js';
@@ -124,7 +125,9 @@ export async function listStudents(
   auth: AuthContext,
   query: z.infer<typeof import('./students.schemas.js').studentListQuerySchema>,
 ) {
-  const pagination = parsePagination(query);
+  // Rosters are fetched whole by the client, so allow larger pages here than
+  // the global 100-row cap used by other list endpoints.
+  const pagination = parsePagination(query, 500);
   const assigned =
     auth.user.role === 'TEACHER'
       ? await repo.listAssignedClassIds(auth.school.id, auth.user.id)
@@ -370,17 +373,20 @@ export async function updateStudentSubjects(
   }
   const uniqueIds = [...new Set(input.subjectIds)];
   await db.transaction(async (tx) => {
-    for (const subjectId of uniqueIds) {
-      await repo.upsertRegistration(tx, {
-        schoolId: auth.school.id,
-        studentId: view.student.id,
-        academicYearId: view.student.academicYearId!,
-        classId: view.student.classId!,
-        subjectId,
-        status: 'ACTIVE',
-        registeredOn: new Date().toISOString().slice(0, 10),
-        createdBy: auth.user.id,
-      });
+    if (uniqueIds.length > 0) {
+      await repo.upsertRegistrationsBatch(
+        tx,
+        uniqueIds.map((subjectId) => ({
+          schoolId: auth.school.id,
+          studentId: view.student.id,
+          academicYearId: view.student.academicYearId!,
+          classId: view.student.classId!,
+          subjectId,
+          status: 'ACTIVE',
+          registeredOn: new Date().toISOString().slice(0, 10),
+          createdBy: auth.user.id,
+        })),
+      );
     }
     await repo.dropRegistrations(
       tx,
@@ -393,6 +399,128 @@ export async function updateStudentSubjects(
 
   });
   return getStudentSubjects(auth, studentId);
+}
+
+/**
+ * Applies optional-subject selections for many students at once. The client
+ * previously issued one PUT per student (with concurrency limiting); this is a
+ * single request and a single transaction.
+ */
+export async function updateStudentSubjectsBatch(
+  auth: AuthContext,
+  input: z.infer<typeof updateStudentSubjectsBatchBodySchema>,
+  meta: RequestMeta,
+) {
+  const byStudent = new Map<string, string[]>();
+  for (const update of input.updates) {
+    byStudent.set(update.studentId, [...new Set(update.subjectIds)]);
+  }
+  const studentIds = [...byStudent.keys()];
+  const studentRows = await repo.findStudentsByIds(auth.school.id, studentIds);
+  const studentById = new Map(studentRows.map((row) => [row.id, row]));
+
+  const pairs = new Map<string, { academicYearId: string; classId: string }>();
+  for (const studentId of studentIds) {
+    const student = studentById.get(studentId);
+    if (!student) throw notFound('Student not found.');
+    if (student.status !== 'ACTIVE') {
+      throw invalidState('Only active students can change optional subjects.');
+    }
+    if (!student.academicYearId || !student.classId) {
+      throw invalidState('Assign the student to a class before managing optional subjects.');
+    }
+    pairs.set(`${student.academicYearId}:${student.classId}`, {
+      academicYearId: student.academicYearId,
+      classId: student.classId,
+    });
+  }
+
+  const yearIds = [...new Set([...pairs.values()].map((pair) => pair.academicYearId))];
+  const classIds = [...new Set([...pairs.values()].map((pair) => pair.classId))];
+  const [yearRows, classRows] = await Promise.all([
+    db
+      .select()
+      .from(academicYears)
+      .where(and(eq(academicYears.schoolId, auth.school.id), inArray(academicYears.id, yearIds))),
+    db
+      .select()
+      .from(classes)
+      .where(and(eq(classes.schoolId, auth.school.id), inArray(classes.id, classIds))),
+  ]);
+  const yearById = new Map(yearRows.map((row) => [row.id, row]));
+  const classById = new Map(classRows.map((row) => [row.id, row]));
+  for (const yearId of yearIds) {
+    const year = yearById.get(yearId);
+    if (!year) throw notFound('Academic year not found.');
+    if (year.status === 'CLOSED') throw invalidState('Closed academic years are read-only.');
+  }
+  for (const classId of classIds) {
+    if (!classById.has(classId)) throw notFound('Class not found.');
+  }
+
+  const optionLists = await Promise.all(
+    [...pairs.entries()].map(async ([key, pair]) => {
+      const options = await repo.listClassSubjectOptions(
+        auth.school.id,
+        pair.academicYearId,
+        pair.classId,
+      );
+      return [key, options] as const;
+    }),
+  );
+  const optionalByPair = new Map(
+    optionLists.map(([key, options]) => [
+      key,
+      new Set(options.filter((option) => option.isOptional).map((option) => option.subjectId)),
+    ]),
+  );
+
+  for (const [studentId, subjectIds] of byStudent) {
+    const student = studentById.get(studentId)!;
+    const optional = optionalByPair.get(`${student.academicYearId}:${student.classId}`)!;
+    if (optional.size > 0 && subjectIds.length === 0) {
+      throw validationError('Select at least one optional subject.');
+    }
+    for (const subjectId of subjectIds) {
+      if (!optional.has(subjectId)) {
+        throw invalidState('Every selected subject must be optional for this class and year.');
+      }
+    }
+  }
+
+  const registeredOn = new Date().toISOString().slice(0, 10);
+  await db.transaction(async (tx) => {
+    const values: Parameters<typeof repo.upsertRegistrationsBatch>[1] = [];
+    for (const [studentId, subjectIds] of byStudent) {
+      const student = studentById.get(studentId)!;
+      for (const subjectId of subjectIds) {
+        values.push({
+          schoolId: auth.school.id,
+          studentId,
+          academicYearId: student.academicYearId!,
+          classId: student.classId!,
+          subjectId,
+          status: 'ACTIVE',
+          registeredOn,
+          createdBy: auth.user.id,
+        });
+      }
+    }
+    await repo.upsertRegistrationsBatch(tx, values);
+    for (const [studentId, subjectIds] of byStudent) {
+      const student = studentById.get(studentId)!;
+      await repo.dropRegistrations(
+        tx,
+        auth.school.id,
+        studentId,
+        student.academicYearId!,
+        student.classId!,
+        subjectIds,
+      );
+    }
+  });
+
+  return { updated: byStudent.size };
 }
 
 /**
@@ -648,22 +776,23 @@ export async function importStudents(
     importedRows = await db.transaction(async (tx) => {
       const createdRows = values.length > 0 ? await repo.insertStudentsBatch(tx, values) : 0;
 
-      for (const row of updateRows) {
-        const before = existingByRoll.get(row.rollNumber)!;
-        const updated = await repo.updateStudent(tx, auth.user.schoolId, before.id, {
-          fullName: row.fullName,
-          dateOfBirth: row.dateOfBirth,
-          gender: row.gender,
-          guardianName: row.guardianName,
-          guardianMobile: row.guardianMobile ?? null,
-          email: row.email ?? null,
-          address: row.address ?? null,
-          updatedAt: new Date(),
-        });
-        if (!updated) throw notFound('Student not found.');
-
-      }
-
+      await repo.bulkUpdateImportedStudents(
+        tx,
+        auth.user.schoolId,
+        updateRows.map((row) => {
+          const before = existingByRoll.get(row.rollNumber)!;
+          return {
+            studentId: before.id,
+            fullName: row.fullName,
+            dateOfBirth: row.dateOfBirth,
+            gender: row.gender,
+            guardianName: row.guardianName,
+            guardianMobile: row.guardianMobile ?? null,
+            email: row.email ?? null,
+            address: row.address ?? null,
+          };
+        }),
+      );
 
       return createdRows + updatedRows;
     });

@@ -212,6 +212,25 @@ export const studentRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
+  r.put(
+    '/students/subjects/batch',
+    {
+      preHandler: [app.authenticate, app.requireAdmin],
+      schema: {
+        body: schemas.updateStudentSubjectsBatchBodySchema,
+        response: { 200: schemas.updateStudentSubjectsBatchResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      const result = await service.updateStudentSubjectsBatch(
+        authOf(request),
+        request.body,
+        requestMeta(request),
+      );
+      return reply.send({ data: result });
+    },
+  );
+
   r.post(
     '/students/:id/deactivate',
     {

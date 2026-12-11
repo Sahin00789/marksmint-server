@@ -109,10 +109,32 @@ export async function findActiveAcademicYear(schoolId: string): Promise<Academic
   return rows[0] ?? null;
 }
 
+/**
+ * Minimal fields needed to authorise a request. Deliberately excludes large
+ * profile image / school logo columns: this join runs on every authenticated
+ * request, so selecting them would transfer hundreds of KB per call.
+ */
 export interface SessionContext {
-  session: UserSession;
-  user: User;
-  school: School;
+  session: Pick<UserSession, 'id' | 'revokedAt' | 'expiresAt'>;
+  user: Pick<
+    User,
+    | 'id'
+    | 'schoolId'
+    | 'role'
+    | 'email'
+    | 'fullName'
+    | 'phone'
+    | 'status'
+    | 'emailVerifiedAt'
+    | 'teacherCode'
+    | 'designation'
+    | 'qualification'
+    | 'address'
+  >;
+  school: Pick<
+    School,
+    'id' | 'name' | 'slug' | 'motto' | 'branchName' | 'udiseCode' | 'logoKey' | 'timezone' | 'status'
+  >;
 }
 
 export async function findSessionContext(
@@ -120,7 +142,38 @@ export async function findSessionContext(
   userId: string,
 ): Promise<SessionContext | null> {
   const rows = await db
-    .select({ session: userSessions, user: users, school: schools })
+    .select({
+      session: {
+        id: userSessions.id,
+        revokedAt: userSessions.revokedAt,
+        expiresAt: userSessions.expiresAt,
+      },
+      user: {
+        id: users.id,
+        schoolId: users.schoolId,
+        role: users.role,
+        email: users.email,
+        fullName: users.fullName,
+        phone: users.phone,
+        status: users.status,
+        emailVerifiedAt: users.emailVerifiedAt,
+        teacherCode: users.teacherCode,
+        designation: users.designation,
+        qualification: users.qualification,
+        address: users.address,
+      },
+      school: {
+        id: schools.id,
+        name: schools.name,
+        slug: schools.slug,
+        motto: schools.motto,
+        branchName: schools.branchName,
+        udiseCode: schools.udiseCode,
+        logoKey: schools.logoKey,
+        timezone: schools.timezone,
+        status: schools.status,
+      },
+    })
     .from(userSessions)
     .innerJoin(
       users,

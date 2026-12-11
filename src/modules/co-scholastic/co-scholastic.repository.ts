@@ -1,4 +1,4 @@
-import { and, asc, eq, ilike, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
 import { db, type DbExecutor } from '../../db/db.js';
 import { orderByRollNumber } from '../../shared/sorting.js';
 import {
@@ -226,6 +226,85 @@ export async function deleteClassActivity(
     .where(and(eq(classCoScholasticActivities.schoolId, schoolId), eq(classCoScholasticActivities.id, id)))
     .returning({ id: classCoScholasticActivities.id });
   return rows.length > 0;
+}
+
+/** Raw class-activity rows, used to reconcile the whole assignment in one call. */
+export function listClassActivityEntities(
+  executor: DbExecutor,
+  schoolId: string,
+  classId: string,
+  academicYearId: string,
+): Promise<ClassCoScholasticActivity[]> {
+  return executor
+    .select()
+    .from(classCoScholasticActivities)
+    .where(
+      and(
+        eq(classCoScholasticActivities.schoolId, schoolId),
+        eq(classCoScholasticActivities.classId, classId),
+        eq(classCoScholasticActivities.academicYearId, academicYearId),
+      ),
+    )
+    .orderBy(asc(classCoScholasticActivities.displayOrder));
+}
+
+export async function findActivitiesByIds(
+  schoolId: string,
+  ids: string[],
+): Promise<CoScholasticActivity[]> {
+  if (ids.length === 0) return [];
+  return db
+    .select()
+    .from(coScholasticActivities)
+    .where(
+      and(eq(coScholasticActivities.schoolId, schoolId), inArray(coScholasticActivities.id, ids)),
+    );
+}
+
+export async function insertClassActivitiesBatch(
+  executor: DbExecutor,
+  values: (typeof classCoScholasticActivities.$inferInsert)[],
+): Promise<ClassCoScholasticActivity[]> {
+  if (values.length === 0) return [];
+  return executor.insert(classCoScholasticActivities).values(values).returning();
+}
+
+export async function deleteClassActivitiesByIds(
+  executor: DbExecutor,
+  schoolId: string,
+  ids: string[],
+): Promise<number> {
+  if (ids.length === 0) return 0;
+  const rows = await executor
+    .delete(classCoScholasticActivities)
+    .where(
+      and(
+        eq(classCoScholasticActivities.schoolId, schoolId),
+        inArray(classCoScholasticActivities.id, ids),
+      ),
+    )
+    .returning({ id: classCoScholasticActivities.id });
+  return rows.length;
+}
+
+export async function upsertStudentRecords(
+  executor: DbExecutor,
+  values: (typeof studentCoScholasticRecords.$inferInsert)[],
+): Promise<void> {
+  if (values.length === 0) return;
+  await executor
+    .insert(studentCoScholasticRecords)
+    .values(values)
+    .onConflictDoUpdate({
+      target: [
+        studentCoScholasticRecords.schoolId,
+        studentCoScholasticRecords.academicYearId,
+        studentCoScholasticRecords.classId,
+        studentCoScholasticRecords.studentId,
+        studentCoScholasticRecords.activityId,
+      ],
+      set: { grade: sql`excluded.grade`, updatedAt: new Date() },
+    });
 }
 
 export interface StudentCoRecordRow {

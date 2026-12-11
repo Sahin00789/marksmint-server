@@ -1,6 +1,6 @@
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { db } from '../../db/db.js';
-import { classes, students, type AcademicYear } from '../../db/schema/index.js';
+import { classes, type AcademicYear } from '../../db/schema/index.js';
 import { activeYearConflict, duplicate, invalidState, notFound, validationError } from '../../shared/errors.js';
 import { isForeignKeyViolation, isUniqueViolation } from '../../shared/database.js';
 import type { RequestMeta } from '../auth/auth.service.js';
@@ -354,7 +354,21 @@ export async function commitPromotion(
   const classById = new Map(classRows.map((row) => [row.id, row]));
 
   const result = await db.transaction(async (tx) => {
-    let placedStudents = 0;
+    // Load the target year's rolls and placed students once, then validate the
+    // whole plan in memory before issuing a single bulk UPDATE.
+    const [targetRolls, targetStudentIds] = await Promise.all([
+      repo.listTargetRolls(auth.school.id, toYear.id),
+      repo.listTargetStudentIds(auth.school.id, toYear.id),
+    ]);
+    const targetStudents = new Set(targetStudentIds);
+    const usedRolls = new Map<string, Set<string>>();
+    for (const roll of targetRolls) {
+      const used = usedRolls.get(roll.classId) ?? new Set<string>();
+      used.add(roll.rollNumber);
+      usedRolls.set(roll.classId, used);
+    }
+
+    const placements: Array<{ studentId: string; classId: string; rollNumber: string }> = [];
     let skipped = 0;
 
     for (const entry of plan) {
@@ -375,29 +389,22 @@ export async function commitPromotion(
       }
       const rollNumber = decision?.rollNumber ?? entry.proposedRollNumber;
       if (!rollNumber) throw invalidState(`${entry.fullName}: enter a roll number.`);
-      if (await repo.hasStudentInYear(tx, auth.school.id, entry.studentId, toYear.id)) {
+      if (targetStudents.has(entry.studentId)) {
         throw invalidState(`${entry.fullName} is already placed in the target year.`);
       }
-      if (await repo.rollTaken(tx, auth.school.id, toYear.id, classId, rollNumber)) {
+      const used = usedRolls.get(classId) ?? new Set<string>();
+      usedRolls.set(classId, used);
+      if (used.has(rollNumber)) {
         throw duplicate(`${entry.fullName}: roll number ${rollNumber} is already in use.`, [
           { path: 'rollNumber', message: 'Roll number conflict.' },
         ]);
       }
-      await tx
-        .update(students)
-        .set({
-          academicYearId: toYear.id,
-          classId,
-          rollNumber,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(students.schoolId, auth.school.id), eq(students.id, entry.studentId)));
-      placedStudents += 1;
+      used.add(rollNumber);
+      placements.push({ studentId: entry.studentId, classId, rollNumber });
     }
 
-
-
-    return { placedStudents, skipped };
+    await repo.bulkUpdateStudentPlacements(tx, auth.school.id, toYear.id, placements);
+    return { placedStudents: placements.length, skipped };
   });
 
   return result;

@@ -8,11 +8,12 @@ import * as repo from './classes.repository.js';
 import type {
   createClassBodySchema,
   createClassSubjectBodySchema,
+  saveClassSubjectsBodySchema,
   updateClassBodySchema,
   updateClassSubjectBodySchema,
 } from './classes.schemas.js';
 import type { z } from 'zod';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 
 type CreateClassInput = z.infer<typeof createClassBodySchema>;
 type UpdateClassInput = z.infer<typeof updateClassBodySchema>;
@@ -208,6 +209,133 @@ export async function createClassSubject(
     if (isUniqueViolation(error)) throw duplicate('That subject is already in the class curriculum.');
     throw error;
   }
+}
+
+/**
+ * Applies a full curriculum selection in one transaction. The client previously
+ * issued one request per added, changed and removed subject; this turns a class
+ * with 12 subjects into a single round-trip.
+ */
+export async function saveClassSubjects(
+  auth: AuthContext,
+  classId: string,
+  input: z.infer<typeof saveClassSubjectsBodySchema>,
+  meta: RequestMeta,
+) {
+  const [year, schoolClass, existingRows] = await Promise.all([
+    requireYear(auth.school.id, input.academicYearId),
+    requireClass(auth.school.id, classId),
+    repo.listClassSubjectEntities(db, auth.school.id, classId, input.academicYearId),
+  ]);
+  if (year.status === 'CLOSED') throw invalidState('Closed academic years are read-only.');
+  if (schoolClass.status !== 'ACTIVE') throw invalidState('Archived classes cannot be changed.');
+
+  const desired = new Map<
+    string,
+    { subjectId: string; isOptional: boolean; countInAggregate: boolean; displayOrder: number }
+  >();
+  for (const item of input.subjects) {
+    const isOptional = item.isOptional ?? false;
+    if (!isOptional && item.countInAggregate === false) {
+      throw validationError('Only optional subjects can be excluded from the aggregate.');
+    }
+    desired.set(item.subjectId, {
+      subjectId: item.subjectId,
+      isOptional,
+      countInAggregate: isOptional ? (item.countInAggregate ?? true) : true,
+      displayOrder: item.displayOrder ?? 0,
+    });
+  }
+
+  if (desired.size > 0) {
+    const subjectRows = await db
+      .select({ id: subjects.id, status: subjects.status })
+      .from(subjects)
+      .where(
+        and(eq(subjects.schoolId, auth.school.id), inArray(subjects.id, [...desired.keys()])),
+      );
+    const byId = new Map(subjectRows.map((row) => [row.id, row]));
+    for (const subjectId of desired.keys()) {
+      const subject = byId.get(subjectId);
+      if (!subject) throw notFound('Subject not found.');
+      if (subject.status !== 'ACTIVE') {
+        throw invalidState('Archived subjects cannot be added.');
+      }
+    }
+  }
+
+  const existingBySubject = new Map(existingRows.map((row) => [row.subjectId, row]));
+  const toInsert = [...desired.values()].filter((item) => !existingBySubject.has(item.subjectId));
+  const toUpdate = [...desired.values()].filter((item) => {
+    const existing = existingBySubject.get(item.subjectId);
+    return (
+      existing &&
+      (existing.isOptional !== item.isOptional ||
+        existing.countInAggregate !== item.countInAggregate ||
+        existing.displayOrder !== item.displayOrder)
+    );
+  });
+  const toRemove = existingRows.filter((row) => !desired.has(row.subjectId));
+
+  if (toRemove.length > 0) {
+    const usage = await repo.countActiveRegistrationsBySubject(
+      auth.school.id,
+      input.academicYearId,
+      classId,
+    );
+    if (toRemove.some((row) => (usage.get(row.subjectId) ?? 0) > 0)) {
+      throw invalidState(
+        'A selected subject is chosen by students and cannot be removed. Deselect it for those students first.',
+      );
+    }
+  }
+
+  await db.transaction(async (tx) => {
+    if (toInsert.length > 0) {
+      await repo.insertClassSubjectsBatch(
+        tx,
+        toInsert.map((item) => ({
+          schoolId: auth.school.id,
+          academicYearId: year.id,
+          classId,
+          subjectId: item.subjectId,
+          isOptional: item.isOptional,
+          countInAggregate: item.countInAggregate,
+          displayOrder: item.displayOrder,
+          createdBy: auth.user.id,
+        })),
+      );
+    }
+    for (const item of toUpdate) {
+      const existing = existingBySubject.get(item.subjectId)!;
+      await repo.updateClassSubject(tx, auth.school.id, existing.id, {
+        isOptional: item.isOptional,
+        countInAggregate: item.countInAggregate,
+        displayOrder: item.displayOrder,
+      });
+      if (existing.countInAggregate !== item.countInAggregate) {
+        await repo.syncExamSubjectCountInAggregate(
+          tx,
+          auth.school.id,
+          existing.academicYearId,
+          existing.classId,
+          existing.subjectId,
+          item.countInAggregate,
+        );
+      }
+    }
+    if (toRemove.length > 0) {
+      await repo.deleteClassSubjectsByIds(
+        tx,
+        auth.school.id,
+        toRemove.map((row) => row.id),
+      );
+    }
+  });
+
+  return (await repo.listClassSubjects(auth.school.id, classId, input.academicYearId)).map(
+    toClassSubject,
+  );
 }
 
 export async function updateClassSubject(

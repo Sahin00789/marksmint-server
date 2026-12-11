@@ -71,4 +71,26 @@ export const updateClassSubjectBodySchema = z
   })
   .strict();
 
+/**
+ * Reconciles a class curriculum in one request: listed subjects are created or
+ * updated, anything currently assigned but omitted is removed.
+ */
+export const saveClassSubjectsBodySchema = z
+  .object({
+    academicYearId: uuidSchema,
+    subjects: z
+      .array(
+        z
+          .object({
+            subjectId: uuidSchema,
+            isOptional: z.boolean().optional(),
+            countInAggregate: z.boolean().optional(),
+            displayOrder: z.number().int().min(0).max(32767).optional(),
+          })
+          .strict(),
+      )
+      .max(200),
+  })
+  .strict();
+
 export const classSubjectIdParamsSchema = z.object({ id: uuidSchema });

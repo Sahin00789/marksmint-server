@@ -22,7 +22,7 @@ export const studentListQuerySchema = z.object({
   status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
   sort: z.enum(['name', 'rollNumber', 'createdAt']).optional(),
   page: z.coerce.number().int().positive().optional(),
-  pageSize: z.coerce.number().int().positive().max(100).optional(),
+  pageSize: z.coerce.number().int().positive().max(500).optional(),
 });
 
 export const studentPlacementSchema = z
@@ -120,6 +120,27 @@ export const updateStudentSubjectsBodySchema = z
     reason: z.string().trim().min(3).max(500).optional(),
   })
   .strict();
+
+/** Applies optional-subject selections for many students in one transaction. */
+export const updateStudentSubjectsBatchBodySchema = z
+  .object({
+    updates: z
+      .array(
+        z
+          .object({
+            studentId: uuidSchema,
+            subjectIds: z.array(uuidSchema).max(100),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(500),
+  })
+  .strict();
+
+export const updateStudentSubjectsBatchResponseSchema = z.object({
+  data: z.object({ updated: z.number().int() }),
+});
 
 export const studentSubjectsSchema = z.object({
   registrations: z.array(
