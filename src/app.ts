@@ -10,6 +10,7 @@ import websocket from '@fastify/websocket';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import { appOrigins, env, isDevelopment, isTest } from './config/env.js';
 import { hashIp } from './shared/crypto.js';
+import { closeRedis, connectRedis } from './shared/redis.js';
 import { authenticate, requireAdmin, requireVerifiedEmail } from './plugins/auth.js';
 import { registerErrorHandler } from './plugins/error-handler.js';
 import { academicYearRoutes } from './modules/academic-years/academic-years.routes.js';
@@ -100,6 +101,13 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
+
+  // Warm the optional Redis connection while routes register; no request ever
+  // waits on it because the cache helpers skip an unready client.
+  connectRedis();
+  app.addHook('onClose', async () => {
+    await closeRedis();
+  });
 
   app.decorateRequest('auth', null);
   app.decorateRequest('ipHash', null);

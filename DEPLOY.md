@@ -42,6 +42,7 @@ Use the variables from `.env.example`. Production values that matter most:
 | `TRUST_PROXY` | `true` when the API is behind Nginx/Caddy. |
 | `MAIL_DRIVER`, `SMTP_*` | Production email delivery. |
 | `CLOUDINARY_*` | Server-only photo upload credentials. |
+| `REDIS_URL` | Optional. Enables the 60-second cache for the public results directory and school options, e.g. `redis://127.0.0.1:6379`. Leave unset to serve everything from Postgres. |
 
 Install prerequisites on the VPS:
 
@@ -49,6 +50,7 @@ Install prerequisites on the VPS:
 - Node.js >= 22 and npm
 - PM2 (`npm install -g pm2`)
 - `curl`
+- Optional: Redis (`apt install redis-server`) if `REDIS_URL` is set
 - HTTPS reverse proxy terminating TLS (Nginx/Caddy) and forwarding to `127.0.0.1:$PORT`
 
 Enable PM2 across reboots:

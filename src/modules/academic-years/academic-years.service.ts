@@ -3,6 +3,7 @@ import { db } from '../../db/db.js';
 import { classes, type AcademicYear } from '../../db/schema/index.js';
 import { activeYearConflict, duplicate, invalidState, notFound, validationError } from '../../shared/errors.js';
 import { isForeignKeyViolation, isUniqueViolation } from '../../shared/database.js';
+import { invalidatePublicResultsCache } from '../../shared/public-results-cache.js';
 import type { RequestMeta } from '../auth/auth.service.js';
 import type { AuthContext } from '../auth/auth.types.js';
 import * as repo from './academic-years.repository.js';
@@ -85,6 +86,7 @@ export async function createAcademicYear(
       createdBy: auth.user.id,
     });
 
+    await invalidatePublicResultsCache();
     return toAcademicYear(created);
   } catch (error) {
     if (isUniqueViolation(error)) {
@@ -120,6 +122,7 @@ export async function updateAcademicYear(
     });
     if (!updated) throw notFound('Academic year not found.');
 
+    await invalidatePublicResultsCache();
     return toAcademicYear(updated);
   } catch (error) {
     if (isUniqueViolation(error)) throw duplicate('An academic year with that name already exists.');
@@ -162,6 +165,7 @@ export async function activateAcademicYear(
 
   });
 
+  await invalidatePublicResultsCache();
   return toAcademicYear(await requireYear(auth.school.id, id));
 }
 
@@ -181,6 +185,7 @@ export async function closeAcademicYear(
   });
   if (!updated) throw notFound('Academic year not found.');
 
+  await invalidatePublicResultsCache();
   return toAcademicYear(updated);
 }
 
@@ -214,7 +219,7 @@ export async function deleteAcademicYear(
     throw error;
   }
 
-
+  await invalidatePublicResultsCache();
   return { id };
 }
 

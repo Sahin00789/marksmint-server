@@ -19,6 +19,13 @@ import {
 } from '../../db/schema/index.js';
 import { generateOpaqueToken, hashPassword, sha256Hex, verifyPassword } from '../../shared/crypto.js';
 import {
+  PUBLIC_RESULTS_CACHE_TTL_SECONDS,
+  invalidatePublicResultsCache,
+  publicDirectoryCacheKey,
+  publicOptionsCacheKey,
+} from '../../shared/public-results-cache.js';
+import { cachedJson } from '../../shared/redis.js';
+import {
   AppError,
   emailNotVerified,
   forbidden,
@@ -1950,7 +1957,7 @@ export async function publishExamClass(
   }
   const examinationId = input.examinationId;
   const schoolId = auth.user.schoolId;
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`publication:${schoolId}:EXAM_CLASS:${examinationId}`}, 0))`,
     );
@@ -2055,6 +2062,8 @@ export async function publishExamClass(
       .where(and(eq(examinations.schoolId, schoolId), eq(examinations.id, examinationId)));
     return result;
   });
+  await invalidatePublicResultsCache();
+  return result;
 }
 
 export async function unpublish(
@@ -2065,7 +2074,7 @@ export async function unpublish(
 ) {
   requireAdminVerified(auth);
   const schoolId = auth.user.schoolId;
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`publication:${schoolId}:${publicationId}`}, 0))`,
     );
@@ -2186,6 +2195,8 @@ export async function unpublish(
       dependentOverallPublicationsMarkedStale: [],
     };
   });
+  await invalidatePublicResultsCache();
+  return result;
 }
 
 export async function republish(
@@ -2584,6 +2595,14 @@ interface PublicSchoolInfo {
 }
 
 export async function getPublicDirectory(query: string | undefined) {
+  return cachedJson(
+    publicDirectoryCacheKey(query),
+    PUBLIC_RESULTS_CACHE_TTL_SECONDS,
+    () => loadPublicDirectory(query),
+  );
+}
+
+async function loadPublicDirectory(query: string | undefined) {
   const [schoolRows, rows] = await Promise.all([
     repo.listPublicSchools(query),
     repo.listPublicDirectory(query),
@@ -2661,6 +2680,14 @@ export async function getPublicDirectory(query: string | undefined) {
 }
 
 export async function getPublicOptions(schoolId: string) {
+  return cachedJson(
+    publicOptionsCacheKey(schoolId),
+    PUBLIC_RESULTS_CACHE_TTL_SECONDS,
+    () => loadPublicOptions(schoolId),
+  );
+}
+
+async function loadPublicOptions(schoolId: string) {
   const school = await repo.findSchoolForOptions(schoolId);
   if (!school) throw notFound('School not found.');
   const rows = await repo.listPublicOptions(schoolId);

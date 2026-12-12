@@ -60,6 +60,9 @@ const envSchema = z.object({
   CLOUDINARY_API_SECRET: z.string().min(1).optional(),
   // Folder (and optional sub-folders) used for uploaded assets.
   CLOUDINARY_FOLDER: z.string().min(1).default('marksmint'),
+  // Optional Redis used for the public results cache. Leave unset to run
+  // without a cache; the API degrades gracefully if Redis is unreachable.
+  REDIS_URL: z.string().url().optional(),
 }).superRefine((value, ctx) => {
   if (value.MAIL_DRIVER !== 'smtp') return;
   const required = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM'] as const;

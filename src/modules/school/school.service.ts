@@ -9,6 +9,7 @@ import { emailNotVerified, invalidState, notFound, validationError } from '../..
 import { uniqueViolationConstraint } from '../../shared/database.js';
 import type { RequestMeta } from '../auth/auth.service.js';
 import type { AuthContext } from '../auth/auth.types.js';
+import { invalidatePublicResultsCache } from '../../shared/public-results-cache.js';
 import { findSchoolById, findSchoolIdentityConflict } from './school.repository.js';
 import {
   isSchoolIdentityIndex,
@@ -167,6 +168,8 @@ export async function updateSchool(
     await deleteImageFromCloudinary(logo.obsoletePublicId);
   }
 
+  // The public directory embeds the school name, address and logo.
+  await invalidatePublicResultsCache();
   return toSchoolProfile(updated);
 }
 
@@ -200,6 +203,7 @@ export async function updateSchoolLogo(
     await deleteImageFromCloudinary(logo.obsoletePublicId);
   }
 
+  await invalidatePublicResultsCache();
   return toSchoolProfile(updated);
 }
 
@@ -279,7 +283,7 @@ export async function updateSettings(
     .returning();
   if (!updated) throw notFound('School settings not found.');
 
-
-
+  // Visibility toggles and disclosure flags are read from the public cache.
+  await invalidatePublicResultsCache();
   return toSettingsResponse(updated);
 }
