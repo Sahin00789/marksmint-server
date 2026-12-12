@@ -72,6 +72,18 @@ export function registerErrorHandler(app: FastifyInstance): void {
       });
       return;
     }
+    // Check-constraint violations are data conflicts, not server faults, so a
+    // publish that hits a stale constraint surfaces as 409 instead of a 500.
+    if (pgCode === '23514') {
+      reply.code(409).send({
+        error: {
+          code: 'INVALID_STATE_TRANSITION',
+          message: 'The submitted values conflict with the stored data constraints.',
+          requestId: request.id,
+        },
+      });
+      return;
+    }
 
     const validation = (error as { validation?: ValidationItem[] }).validation;
     if (validation && validation.length > 0) {
