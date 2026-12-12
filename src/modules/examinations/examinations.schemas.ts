@@ -131,6 +131,13 @@ export const addClassBodySchema = z.object({
   classId: uuidSchema,
 });
 
+/** Adds many classes to an examination in one request. */
+export const addClassesBatchBodySchema = z
+  .object({
+    classIds: z.array(uuidSchema).min(1).max(100),
+  })
+  .strict();
+
 export const componentInputSchema = z.object({
   name: z.string().trim().min(1).max(60),
   type: z.enum(['THEORY', 'PRACTICAL', 'INTERNAL', 'TOTAL', 'OTHER', 'WRITTEN', 'ORAL']),
@@ -151,6 +158,22 @@ export const createSubjectConfigBodySchema = z.object({
   assignedTeacherId: uuidSchema.nullable().optional(),
   status: z.enum(['DRAFT', 'ACTIVE']).optional(),
 });
+
+/** Creates subject configurations across one or more exam classes at once. */
+export const createSubjectConfigsBatchBodySchema = z
+  .object({
+    configs: z
+      .array(createSubjectConfigBodySchema.extend({ classConfigId: uuidSchema }).strict())
+      .min(1)
+      .max(500),
+  })
+  .strict();
+
+export const deleteSubjectConfigsBatchBodySchema = z
+  .object({
+    ids: z.array(uuidSchema).min(1).max(500),
+  })
+  .strict();
 
 export const evaluationDeadlineInputSchema = z.object({
   type: examEvaluationTypeSchema,

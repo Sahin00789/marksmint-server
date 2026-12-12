@@ -126,6 +126,27 @@ export const examinationRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
+  r.post(
+    '/examinations/:id/classes/batch',
+    {
+      preHandler: [app.authenticate, app.requireAdmin],
+      schema: {
+        params: idParamsSchema,
+        body: schemas.addClassesBatchBodySchema,
+        response: { 201: schemas.examDetailResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      const data = await service.addExamClassesBatch(
+        authOf(request),
+        request.params.id,
+        request.body.classIds,
+        requestMeta(request),
+      );
+      return reply.status(201).send({ data });
+    },
+  );
+
   r.delete(
     '/examinations/:id/classes/:classConfigId',
     {
@@ -160,6 +181,27 @@ export const examinationRoutes: FastifyPluginAsync = async (app) => {
       const data = await service.createSubjectConfiguration(
         authOf(request),
         request.params.classConfigId,
+        request.body,
+        requestMeta(request),
+      );
+      return reply.status(201).send({ data });
+    },
+  );
+
+  r.post(
+    '/examinations/:id/subject-configurations/batch',
+    {
+      preHandler: [app.authenticate, app.requireAdmin],
+      schema: {
+        params: idParamsSchema,
+        body: schemas.createSubjectConfigsBatchBodySchema,
+        response: { 201: schemas.examDetailResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      const data = await service.createSubjectConfigurationsBatch(
+        authOf(request),
+        request.params.id,
         request.body,
         requestMeta(request),
       );
@@ -203,6 +245,27 @@ export const examinationRoutes: FastifyPluginAsync = async (app) => {
         authOf(request),
         request.params.id,
         request.body,
+      );
+      return reply.send({ data });
+    },
+  );
+
+  r.delete(
+    '/examinations/:id/subject-configurations/batch',
+    {
+      preHandler: [app.authenticate, app.requireAdmin],
+      schema: {
+        params: idParamsSchema,
+        body: schemas.deleteSubjectConfigsBatchBodySchema,
+        response: { 200: schemas.examDetailResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      const data = await service.deleteSubjectConfigurationsBatch(
+        authOf(request),
+        request.params.id,
+        request.body.ids,
+        requestMeta(request),
       );
       return reply.send({ data });
     },

@@ -89,6 +89,46 @@ export async function ensureEvaluationLifecycle(
     );
 }
 
+/** Batch variant used when an examination creates many marksheets at once. */
+export async function ensureEvaluationLifecyclesBatch(
+  tx: DbExecutor,
+  schoolId: string,
+  rows: Array<{ marksheetId: string; componentIds: string[] }>,
+): Promise<void> {
+  const marksheetIds = [...new Set(rows.map((row) => row.marksheetId))];
+  if (marksheetIds.length === 0) return;
+  const existing = await tx
+    .select({
+      marksheetId: marksheetEvaluationStatuses.marksheetId,
+      assessmentComponentId: marksheetEvaluationStatuses.assessmentComponentId,
+    })
+    .from(marksheetEvaluationStatuses)
+    .where(
+      and(
+        eq(marksheetEvaluationStatuses.schoolId, schoolId),
+        inArray(marksheetEvaluationStatuses.marksheetId, marksheetIds),
+      ),
+    );
+  const present = new Set(
+    existing.map((row) => `${row.marksheetId}:${row.assessmentComponentId}`),
+  );
+  const values: Array<typeof marksheetEvaluationStatuses.$inferInsert> = [];
+  for (const row of rows) {
+    for (const componentId of new Set(row.componentIds)) {
+      if (present.has(`${row.marksheetId}:${componentId}`)) continue;
+      values.push({
+        schoolId,
+        marksheetId: row.marksheetId,
+        assessmentComponentId: componentId,
+        status: 'DRAFT' as const,
+      });
+    }
+  }
+  if (values.length > 0) {
+    await tx.insert(marksheetEvaluationStatuses).values(values).onConflictDoNothing();
+  }
+}
+
 export async function listEvaluationLifecycle(
   executor: DbExecutor,
   schoolId: string,

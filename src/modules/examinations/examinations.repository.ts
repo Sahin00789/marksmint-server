@@ -265,6 +265,45 @@ export async function findClassConfig(schoolId: string, id: string) {
   return row ?? null;
 }
 
+export async function findClassConfigsByIds(schoolId: string, ids: string[]) {
+  if (ids.length === 0) return [];
+  return db
+    .select({
+      id: examClassConfigurations.id,
+      schoolId: examClassConfigurations.schoolId,
+      examinationId: examClassConfigurations.examinationId,
+      classId: examClassConfigurations.classId,
+      className: classes.name,
+      examStatus: examinations.status,
+      academicYearId: examinations.academicYearId,
+      academicYearStartDate: academicYears.startDate,
+      academicYearEndDate: academicYears.endDate,
+    })
+    .from(examClassConfigurations)
+    .innerJoin(
+      examinations,
+      and(
+        eq(examinations.schoolId, examClassConfigurations.schoolId),
+        eq(examinations.id, examClassConfigurations.examinationId),
+      ),
+    )
+    .innerJoin(
+      academicYears,
+      and(
+        eq(academicYears.schoolId, examinations.schoolId),
+        eq(academicYears.id, examinations.academicYearId),
+      ),
+    )
+    .innerJoin(
+      classes,
+      and(
+        eq(classes.schoolId, examClassConfigurations.schoolId),
+        eq(classes.id, examClassConfigurations.classId),
+      ),
+    )
+    .where(and(eq(examClassConfigurations.schoolId, schoolId), inArray(examClassConfigurations.id, ids)));
+}
+
 export async function listSubjectConfigs(schoolId: string, examinationId: string) {
   return db
     .select({
@@ -741,6 +780,33 @@ export async function findAvailableClass(
   return { ...row, subjectCount: subjectsCount?.count ?? 0 };
 }
 
+export async function findAvailableClassesByIds(
+  schoolId: string,
+  academicYearId: string,
+  classIds: string[],
+) {
+  if (classIds.length === 0) return [];
+  const [rows, counts] = await Promise.all([
+    db
+      .select({ id: classes.id, name: classes.name, status: classes.status })
+      .from(classes)
+      .where(and(eq(classes.schoolId, schoolId), inArray(classes.id, classIds))),
+    db
+      .select({ classId: classSubjects.classId, count: sql<number>`count(*)::int` })
+      .from(classSubjects)
+      .where(
+        and(
+          eq(classSubjects.schoolId, schoolId),
+          eq(classSubjects.academicYearId, academicYearId),
+          inArray(classSubjects.classId, classIds),
+        ),
+      )
+      .groupBy(classSubjects.classId),
+  ]);
+  const countByClass = new Map(counts.map((row) => [row.classId, row.count]));
+  return rows.map((row) => ({ ...row, subjectCount: countByClass.get(row.id) ?? 0 }));
+}
+
 export async function findTeacher(schoolId: string, teacherId: string) {
   const [row] = await db
     .select({ id: users.id, fullName: users.fullName, role: users.role, status: users.status })
@@ -882,6 +948,42 @@ export async function hasEnteredMarksForConfig(schoolId: string, configId: strin
       and(
         eq(studentMarkDrafts.schoolId, schoolId),
         eq(marksSheets.examSubjectConfigurationId, configId),
+        sql`${studentMarkDrafts.status} <> 'NOT_ENTERED'`,
+      ),
+    )
+    .limit(1);
+  return Boolean(draftRow);
+}
+
+export async function hasEnteredMarksForConfigs(schoolId: string, configIds: string[]) {
+  if (configIds.length === 0) return false;
+  const [row] = await db
+    .select({ id: studentMarks.id })
+    .from(studentMarks)
+    .innerJoin(
+      marksSheets,
+      and(eq(marksSheets.schoolId, studentMarks.schoolId), eq(marksSheets.id, studentMarks.marksSheetId)),
+    )
+    .where(
+      and(
+        eq(studentMarks.schoolId, schoolId),
+        inArray(marksSheets.examSubjectConfigurationId, configIds),
+        sql`${studentMarks.status} <> 'NOT_ENTERED'`,
+      ),
+    )
+    .limit(1);
+  if (row) return true;
+  const [draftRow] = await db
+    .select({ id: studentMarkDrafts.id })
+    .from(studentMarkDrafts)
+    .innerJoin(
+      marksSheets,
+      and(eq(marksSheets.schoolId, studentMarkDrafts.schoolId), eq(marksSheets.id, studentMarkDrafts.marksSheetId)),
+    )
+    .where(
+      and(
+        eq(studentMarkDrafts.schoolId, schoolId),
+        inArray(marksSheets.examSubjectConfigurationId, configIds),
         sql`${studentMarkDrafts.status} <> 'NOT_ENTERED'`,
       ),
     )

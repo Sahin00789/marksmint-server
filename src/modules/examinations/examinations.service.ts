@@ -113,14 +113,11 @@ function describeSubjectEvaluation(item: SubjectEvaluationInput) {
 }
 
 /** Every evaluation enabled on the exam must be configured for the subject. */
-async function validateSubjectEvaluations(
-  schoolId: string,
-  examinationId: string,
+function assertSubjectEvaluations(
+  enabled: Set<string>,
   evaluations: SubjectEvaluationInput[],
   year: { startDate: string; endDate: string },
 ) {
-  const enabledRows = await repo.listExamEvaluations(schoolId, examinationId);
-  const enabled = new Set(enabledRows.map((row) => row.evaluationType));
   const requested = evaluations.map((item) => item.type);
   if (requested.length !== enabled.size || requested.some((type) => !enabled.has(type))) {
     throw validationError('Set full marks and a schedule for every enabled evaluation type.');
@@ -135,6 +132,20 @@ async function validateSubjectEvaluations(
       ]);
     }
   }
+}
+
+async function validateSubjectEvaluations(
+  schoolId: string,
+  examinationId: string,
+  evaluations: SubjectEvaluationInput[],
+  year: { startDate: string; endDate: string },
+) {
+  const enabledRows = await repo.listExamEvaluations(schoolId, examinationId);
+  assertSubjectEvaluations(
+    new Set(enabledRows.map((row) => row.evaluationType)),
+    evaluations,
+    year,
+  );
 }
 
 function serializeExamSummary(
@@ -980,6 +991,82 @@ async function deleteSubjectConfigTree(
   );
 }
 
+/**
+ * Batch teardown for several subject configurations. The required-evaluation
+ * trigger is disabled once around the whole teardown instead of once per
+ * subject.
+ */
+async function deleteSubjectConfigTrees(
+  tx: DbExecutor,
+  schoolId: string,
+  configIds: string[],
+) {
+  if (configIds.length === 0) return;
+  const sheets = await tx
+    .select({ id: marksSheets.id })
+    .from(marksSheets)
+    .where(
+      and(
+        eq(marksSheets.schoolId, schoolId),
+        inArray(marksSheets.examSubjectConfigurationId, configIds),
+      ),
+    );
+  await deleteMarksForSheetIds(
+    tx,
+    schoolId,
+    sheets.map((sheet) => sheet.id),
+  );
+  await tx
+    .delete(examTeacherAssignments)
+    .where(
+      and(
+        eq(examTeacherAssignments.schoolId, schoolId),
+        inArray(examTeacherAssignments.examSubjectConfigurationId, configIds),
+      ),
+    );
+  await tx.execute(
+    sql`ALTER TABLE assessment_components DISABLE TRIGGER assessment_components_required_check`,
+  );
+  await tx
+    .delete(studentMarkComponentDrafts)
+    .where(
+      and(
+        eq(studentMarkComponentDrafts.schoolId, schoolId),
+        inArray(
+          studentMarkComponentDrafts.assessmentComponentId,
+          tx
+            .select({ id: assessmentComponents.id })
+            .from(assessmentComponents)
+            .where(
+              and(
+                eq(assessmentComponents.schoolId, schoolId),
+                inArray(assessmentComponents.examSubjectConfigurationId, configIds),
+              ),
+            ),
+        ),
+      ),
+    );
+  await tx
+    .delete(assessmentComponents)
+    .where(
+      and(
+        eq(assessmentComponents.schoolId, schoolId),
+        inArray(assessmentComponents.examSubjectConfigurationId, configIds),
+      ),
+    );
+  await tx
+    .delete(examSubjectConfigurations)
+    .where(
+      and(
+        eq(examSubjectConfigurations.schoolId, schoolId),
+        inArray(examSubjectConfigurations.id, configIds),
+      ),
+    );
+  await tx.execute(
+    sql`ALTER TABLE assessment_components ENABLE TRIGGER assessment_components_required_check`,
+  );
+}
+
 export async function removeExamClass(
   auth: AuthContext,
   examId: string,
@@ -1018,6 +1105,40 @@ export async function removeExamClass(
       .where(and(eq(examClassConfigurations.schoolId, schoolId), eq(examClassConfigurations.id, classConfigId)));
 
   });
+  return getExamination(auth, examId);
+}
+
+/** Adds several classes to an examination in one request. */
+export async function addExamClassesBatch(
+  auth: AuthContext,
+  examId: string,
+  classIds: string[],
+  meta: RequestMeta,
+) {
+  const schoolId = auth.user.schoolId;
+  const row = await requireExam(schoolId, examId);
+  if (row.exam.status === 'LOCKED') {
+    throw invalidState('Classes cannot be added while results are published.');
+  }
+  const uniqueIds = [...new Set(classIds)];
+  const available = await repo.findAvailableClassesByIds(
+    schoolId,
+    row.exam.academicYearId,
+    uniqueIds,
+  );
+  const byId = new Map(available.map((item) => [item.id, item]));
+  for (const classId of uniqueIds) {
+    const item = byId.get(classId);
+    if (!item) throw notFound('Class not found.');
+    if (item.status !== 'ACTIVE') throw validationError('The class is archived.');
+    if (item.subjectCount === 0) {
+      throw validationError('The class has no subjects configured for this academic year.');
+    }
+  }
+  await db
+    .insert(examClassConfigurations)
+    .values(uniqueIds.map((classId) => ({ schoolId, examinationId: examId, classId })))
+    .onConflictDoNothing();
   return getExamination(auth, examId);
 }
 
@@ -1106,6 +1227,202 @@ export async function createSubjectConfiguration(
     }
     throw error;
   }
+}
+
+/**
+ * Creates many subject configurations across one or more exam classes in a
+ * single transaction. The client previously issued one request per subject and
+ * each response rebuilt the entire examination detail.
+ */
+export async function createSubjectConfigurationsBatch(
+  auth: AuthContext,
+  examId: string,
+  input: { configs: Array<CreateSubjectConfigInput & { classConfigId: string }> },
+  meta: RequestMeta,
+) {
+  const schoolId = auth.user.schoolId;
+  const [exam, enabledRows] = await Promise.all([
+    requireExam(schoolId, examId),
+    repo.listExamEvaluations(schoolId, examId),
+  ]);
+  if (exam.exam.status === 'LOCKED') {
+    throw invalidState('Subjects cannot be configured while results are published.');
+  }
+
+  const classConfigIds = [...new Set(input.configs.map((item) => item.classConfigId))];
+  const classConfigs = await repo.findClassConfigsByIds(schoolId, classConfigIds);
+  const classConfigById = new Map(classConfigs.map((row) => [row.id, row]));
+  for (const classConfigId of classConfigIds) {
+    const classConfig = classConfigById.get(classConfigId);
+    if (!classConfig || classConfig.examinationId !== examId) {
+      throw notFound('Exam class configuration not found.');
+    }
+  }
+
+  const existing = await repo.listSubjectConfigs(schoolId, examId);
+  const existingKeys = new Set(
+    existing.map((row) => `${row.config.examClassConfigurationId}:${row.config.subjectId}`),
+  );
+  const enabled = new Set(enabledRows.map((row) => row.evaluationType));
+  const selected = new Set<string>();
+  const candidatesByClass = new Map<
+    string,
+    Awaited<ReturnType<typeof repo.listSubjectCandidates>>
+  >();
+  const validatedSchemes = new Set<string>();
+  const validatedTeachers = new Set<string>();
+
+  const prepared: Array<{
+    item: CreateSubjectConfigInput & { classConfigId: string };
+    candidate: Awaited<ReturnType<typeof repo.listSubjectCandidates>>[number];
+  }> = [];
+
+  for (const item of input.configs) {
+    const classConfig = classConfigById.get(item.classConfigId)!;
+    const key = `${item.classConfigId}:${item.subjectId}`;
+    if (selected.has(key)) {
+      throw duplicate('A subject was selected twice for the same class.');
+    }
+    selected.add(key);
+    if (existingKeys.has(key)) {
+      throw duplicate('One of the selected subjects is already configured for this class.');
+    }
+
+    assertSubjectEvaluations(enabled, item.evaluations, {
+      startDate: classConfig.academicYearStartDate,
+      endDate: classConfig.academicYearEndDate,
+    });
+
+    let candidates = candidatesByClass.get(classConfig.classId);
+    if (!candidates) {
+      candidates = await repo.listSubjectCandidates(
+        schoolId,
+        classConfig.academicYearId,
+        classConfig.classId,
+      );
+      candidatesByClass.set(classConfig.classId, candidates);
+    }
+    const candidate = candidates.find((subject) => subject.subjectId === item.subjectId);
+    if (!candidate) {
+      throw validationError('Select a subject offered by this class in the academic year.');
+    }
+
+    if (!validatedSchemes.has(item.gradingSchemeId)) {
+      await validateGradingScheme(schoolId, item.gradingSchemeId);
+      validatedSchemes.add(item.gradingSchemeId);
+    }
+    if (item.assignedTeacherId) {
+      if (!validatedTeachers.has(item.assignedTeacherId)) {
+        const teacher = await repo.findTeacher(schoolId, item.assignedTeacherId);
+        if (!teacher) throw notFound('Teacher not found.');
+        if (teacher.role !== 'TEACHER' || teacher.status !== 'ACTIVE') {
+          throw validationError('Select an active teacher.');
+        }
+        validatedTeachers.add(item.assignedTeacherId);
+      }
+      const assigned = await repo.hasActiveSubjectAssignment(
+        schoolId,
+        classConfig.academicYearId,
+        item.assignedTeacherId,
+        classConfig.classId,
+        item.subjectId,
+      );
+      if (!assigned) {
+        throw validationError(
+          'The teacher must hold an active subject assignment for this class and subject before exam authorization.',
+        );
+      }
+    }
+
+    prepared.push({ item, candidate });
+  }
+
+  try {
+    await db.transaction(async (tx) => {
+      const inserted = await tx
+        .insert(examSubjectConfigurations)
+        .values(
+          prepared.map(({ item, candidate }) => ({
+            schoolId,
+            examClassConfigurationId: item.classConfigId,
+            subjectId: item.subjectId,
+            gradingSchemeId: item.gradingSchemeId,
+            isOptional: item.isOptional ?? candidate.isOptional,
+            countInAggregate: candidate.countInAggregate,
+            assignedTeacherId: item.assignedTeacherId ?? null,
+            displayOrder: item.displayOrder ?? candidate.displayOrder,
+            status: item.status ?? 'DRAFT',
+            createdBy: auth.user.id,
+          })),
+        )
+        .returning();
+      const configByKey = new Map(
+        inserted.map((row) => [`${row.examClassConfigurationId}:${row.subjectId}`, row]),
+      );
+      const components = await tx
+        .insert(assessmentComponents)
+        .values(
+          prepared.flatMap(({ item }) => {
+            const config = configByKey.get(`${item.classConfigId}:${item.subjectId}`);
+            if (!config) throw new Error('Failed to create subject configuration');
+            return item.evaluations.map((evaluation, index) => ({
+              schoolId,
+              examSubjectConfigurationId: config.id,
+              name: evaluationLabel(evaluation.type),
+              componentType: evaluation.type,
+              maxMarks: formatMoney(evaluation.fullMarks),
+              examDate: evaluation.examDate || null,
+              startTime: evaluation.startTime || null,
+              endTime: evaluation.endTime || null,
+              marksEntryDeadline: parseDeadline(evaluation.marksEntryDeadline),
+              displayOrder: index,
+            }));
+          }),
+        )
+        .returning();
+
+      const activeConfigIds = inserted
+        .filter((row) => row.status === 'ACTIVE')
+        .map((row) => row.id);
+      if (activeConfigIds.length > 0) {
+        const sheets = await tx
+          .insert(marksSheets)
+          .values(
+            activeConfigIds.map((configId) => ({
+              schoolId,
+              examSubjectConfigurationId: configId,
+            })),
+          )
+          .returning();
+        const sheetByConfig = new Map(
+          sheets.map((sheet) => [sheet.examSubjectConfigurationId, sheet.id]),
+        );
+        const componentsByConfig = new Map<string, string[]>();
+        for (const component of components) {
+          const list = componentsByConfig.get(component.examSubjectConfigurationId) ?? [];
+          list.push(component.id);
+          componentsByConfig.set(component.examSubjectConfigurationId, list);
+        }
+        await markLifecycle.ensureEvaluationLifecyclesBatch(
+          tx,
+          schoolId,
+          activeConfigIds.map((configId) => ({
+            marksheetId: sheetByConfig.get(configId)!,
+            componentIds: componentsByConfig.get(configId) ?? [],
+          })),
+        );
+      }
+    });
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      throw duplicate(
+        'One of the selected subjects is already configured for this class in the examination.',
+      );
+    }
+    throw error;
+  }
+
+  return getExamination(auth, examId);
 }
 
 export async function updateSubjectConfiguration(
@@ -1302,6 +1619,31 @@ export async function deleteSubjectConfiguration(
 
   });
   return getExamination(auth, row.examId);
+}
+
+/** Removes many subject configurations from an examination in one transaction. */
+export async function deleteSubjectConfigurationsBatch(
+  auth: AuthContext,
+  examId: string,
+  ids: string[],
+  meta: RequestMeta,
+) {
+  const schoolId = auth.user.schoolId;
+  const uniqueIds = [...new Set(ids)];
+  const exam = await requireExam(schoolId, examId);
+  if (exam.exam.status === 'LOCKED') {
+    throw invalidState('Locked examinations cannot be changed.');
+  }
+  const configs = await repo.listSubjectConfigs(schoolId, examId);
+  const known = new Set(configs.map((row) => row.config.id));
+  for (const configId of uniqueIds) {
+    if (!known.has(configId)) throw notFound('Exam subject configuration not found.');
+  }
+  if (await repo.hasEnteredMarksForConfigs(schoolId, uniqueIds)) {
+    throw invalidState('A subject with entered marks cannot be removed.');
+  }
+  await db.transaction(async (tx) => deleteSubjectConfigTrees(tx, schoolId, uniqueIds));
+  return getExamination(auth, examId);
 }
 
 export async function addExamTeacher(

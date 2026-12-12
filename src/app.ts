@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { gzip } from 'node:zlib';
+import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import cookie from '@fastify/cookie';
@@ -35,9 +35,12 @@ import { subjectRoutes } from './modules/subjects/subjects.routes.js';
 import { teacherRoutes } from './modules/teachers/teachers.routes.js';
 
 const gzipAsync = promisify(gzip);
+const brotliAsync = promisify(brotliCompress);
 
-/** JSON/text responses above this size are gzipped when the client allows it. */
+/** JSON/text responses above this size are compressed when the client allows it. */
 const COMPRESSION_MIN_BYTES = 1_024;
+/** Brotli is worth its extra CPU for larger bodies; small ones stay on gzip. */
+const BROTLI_MIN_BYTES = 4_096;
 const COMPRESSIBLE_TYPE = /(?:json|javascript|text\/|xml|svg)/i;
 
 function loggerOptions(): FastifyServerOptions['logger'] {
@@ -117,14 +120,17 @@ export async function buildApp(): Promise<FastifyInstance> {
     return payload;
   });
 
-  // Built-in gzip so large JSON payloads (rosters, result sheets) leave the
-  // server much smaller without pulling in another dependency. Only applies to
-  // text-like bodies, never to already-encoded or binary responses.
+  // Built-in gzip/Brotli so large JSON payloads (rosters, result sheets) leave
+  // the server much smaller without pulling in another dependency. Only applies
+  // to text-like bodies, never to already-encoded or binary responses.
   app.addHook('onSend', async (request, reply, payload) => {
     if (request.method === 'HEAD') return payload;
     if (reply.getHeader('content-encoding')) return payload;
     const accept = request.headers['accept-encoding'];
-    if (typeof accept !== 'string' || !/\bgzip\b/i.test(accept)) return payload;
+    if (typeof accept !== 'string') return payload;
+    const acceptsBrotli = /\bbr\b/i.test(accept);
+    const acceptsGzip = /\bgzip\b/i.test(accept);
+    if (!acceptsBrotli && !acceptsGzip) return payload;
 
     const contentType = reply.getHeader('content-type');
     if (typeof contentType !== 'string' || !COMPRESSIBLE_TYPE.test(contentType)) return payload;
@@ -136,11 +142,26 @@ export async function buildApp(): Promise<FastifyInstance> {
 
     if (body.length < COMPRESSION_MIN_BYTES) return payload;
 
-    const compressed = await gzipAsync(body);
+    const useBrotli = acceptsBrotli && (!acceptsGzip || body.length >= BROTLI_MIN_BYTES);
+    const compressed = useBrotli
+      ? await brotliAsync(body, {
+          params: {
+            [zlibConstants.BROTLI_PARAM_QUALITY]: 4,
+            [zlibConstants.BROTLI_PARAM_SIZE_HINT]: body.length,
+          },
+        })
+      : await gzipAsync(body);
     if (compressed.length >= body.length) return payload;
 
-    reply.header('Content-Encoding', 'gzip');
-    reply.header('Vary', 'Accept-Encoding');
+    reply.header('Content-Encoding', useBrotli ? 'br' : 'gzip');
+    const existingVary = reply.getHeader('vary');
+    if (typeof existingVary === 'string' && existingVary.length > 0) {
+      if (!/\baccept-encoding\b/i.test(existingVary)) {
+        reply.header('Vary', `${existingVary}, Accept-Encoding`);
+      }
+    } else {
+      reply.header('Vary', 'Accept-Encoding');
+    }
     reply.header('Content-Length', compressed.length);
     return compressed;
   });
