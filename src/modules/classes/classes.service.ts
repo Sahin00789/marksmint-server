@@ -4,6 +4,7 @@ import { isUniqueViolation } from '../../shared/database.js';
 import { duplicate, invalidState, notFound, validationError } from '../../shared/errors.js';
 import type { RequestMeta } from '../auth/auth.service.js';
 import type { AuthContext } from '../auth/auth.types.js';
+import { deleteSubjectConfigTrees } from '../examinations/examinations.service.js';
 import * as repo from './classes.repository.js';
 import type {
   createClassBodySchema,
@@ -277,19 +278,6 @@ export async function saveClassSubjects(
   });
   const toRemove = existingRows.filter((row) => !desired.has(row.subjectId));
 
-  if (toRemove.length > 0) {
-    const usage = await repo.countActiveRegistrationsBySubject(
-      auth.school.id,
-      input.academicYearId,
-      classId,
-    );
-    if (toRemove.some((row) => (usage.get(row.subjectId) ?? 0) > 0)) {
-      throw invalidState(
-        'A selected subject is chosen by students and cannot be removed. Deselect it for those students first.',
-      );
-    }
-  }
-
   await db.transaction(async (tx) => {
     if (toInsert.length > 0) {
       await repo.insertClassSubjectsBatch(
@@ -325,6 +313,31 @@ export async function saveClassSubjects(
       }
     }
     if (toRemove.length > 0) {
+      const removedSubjectIds = toRemove.map((row) => row.subjectId);
+      const examConfigIds = await repo.listExamSubjectConfigIds(
+        tx,
+        auth.school.id,
+        year.id,
+        classId,
+        removedSubjectIds,
+      );
+      // A removed subject loses every trace of its marks, drafts and exam
+      // setup. The confirmation dialog in the UI warns that this is permanent.
+      await deleteSubjectConfigTrees(tx, auth.school.id, examConfigIds);
+      await repo.deleteStudentRegistrationsForClassSubjects(
+        tx,
+        auth.school.id,
+        year.id,
+        classId,
+        removedSubjectIds,
+      );
+      await repo.deleteTeacherAssignmentsForClassSubjects(
+        tx,
+        auth.school.id,
+        year.id,
+        classId,
+        removedSubjectIds,
+      );
       await repo.deleteClassSubjectsByIds(
         tx,
         auth.school.id,
@@ -400,16 +413,30 @@ export async function deleteClassSubject(
 ) {
   const existing = await repo.findClassSubject(auth.school.id, id);
   if (!existing) throw notFound('Class subject not found.');
-  const used = await repo.countRegistrationsForClassSubject(
-    auth.school.id,
-    existing.academicYearId,
-    existing.classId,
-    existing.subjectId,
-  );
-  if (used > 0) {
-    throw invalidState('This subject is selected by students and cannot be removed.');
-  }
-  const deleted = await repo.deleteClassSubject(db, auth.school.id, id);
-  if (!deleted) throw notFound('Class subject not found.');
-
+  await db.transaction(async (tx) => {
+    const examConfigIds = await repo.listExamSubjectConfigIds(
+      tx,
+      auth.school.id,
+      existing.academicYearId,
+      existing.classId,
+      [existing.subjectId],
+    );
+    await deleteSubjectConfigTrees(tx, auth.school.id, examConfigIds);
+    await repo.deleteStudentRegistrationsForClassSubjects(
+      tx,
+      auth.school.id,
+      existing.academicYearId,
+      existing.classId,
+      [existing.subjectId],
+    );
+    await repo.deleteTeacherAssignmentsForClassSubjects(
+      tx,
+      auth.school.id,
+      existing.academicYearId,
+      existing.classId,
+      [existing.subjectId],
+    );
+    const deleted = await repo.deleteClassSubject(tx, auth.school.id, id);
+    if (!deleted) throw notFound('Class subject not found.');
+  });
 }

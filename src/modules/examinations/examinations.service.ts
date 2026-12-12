@@ -52,6 +52,21 @@ type ExamSummaryRow = Awaited<ReturnType<typeof repo.listExaminations>>[number];
 type ExamEvaluationRow = Awaited<ReturnType<typeof repo.listExamEvaluations>>[number];
 type SubjectConfigRow = Awaited<ReturnType<typeof repo.listSubjectConfigs>>[number];
 type MarksheetRow = Awaited<ReturnType<typeof repo.listMarksheetsForExam>>[number];
+type ExamSummaryClassConfig = Awaited<ReturnType<typeof repo.listClassConfigsForExams>>[number];
+type ExamSummarySubjectRow = Awaited<ReturnType<typeof repo.listSubjectConfigsForExams>>[number];
+type ExamSummarySheet = Awaited<ReturnType<typeof repo.listMarksheetsForExams>>[number];
+type ExamSummaryEvaluation = Awaited<ReturnType<typeof repo.listExamEvaluationsForExams>>[number];
+
+function groupBy<T, K>(items: T[], key: (item: T) => K) {
+  const grouped = new Map<K, T[]>();
+  for (const item of items) {
+    const itemKey = key(item);
+    const bucket = grouped.get(itemKey);
+    if (bucket) bucket.push(item);
+    else grouped.set(itemKey, [item]);
+  }
+  return grouped;
+}
 
 function numberValue(value: string | null | undefined): number | null {
   if (value === null || value === undefined) return null;
@@ -196,37 +211,30 @@ interface ExamSummaryClass {
   }>;
 }
 
-async function examSummary(row: ExamSummaryRow) {
-  const [classConfigs, subjectRows, sheets, evaluations] = await Promise.all([
-    repo.listClassConfigs(row.exam.schoolId, row.exam.id),
-    repo.listSubjectConfigs(row.exam.schoolId, row.exam.id),
-    repo.listMarksheetsForExam(row.exam.schoolId, row.exam.id),
-    repo.listExamEvaluations(row.exam.schoolId, row.exam.id),
-  ]);
-  const components = await repo.listComponents(
-    row.exam.schoolId,
-    subjectRows.map((subject) => subject.config.id),
-  );
+function examSummary(
+  row: ExamSummaryRow,
+  classConfigs: ExamSummaryClassConfig[],
+  subjectRows: ExamSummarySubjectRow[],
+  sheets: ExamSummarySheet[],
+  components: Array<typeof assessmentComponents.$inferSelect>,
+  evaluations: ExamSummaryEvaluation[],
+) {
+  const componentsByConfig = groupBy(components, (component) => component.examSubjectConfigurationId);
+  const subjectsByClass = groupBy(subjectRows, (subject) => subject.config.examClassConfigurationId);
   const classes: ExamSummaryClass[] = classConfigs.map((classConfig) => ({
     id: classConfig.id,
     classId: classConfig.classId,
     className: classConfig.className,
     classLevel: classConfig.classLevel,
-    subjects: subjectRows
-      .filter((subject) => subject.config.examClassConfigurationId === classConfig.id)
-      .map((subject) => ({
-        id: subject.config.id,
-        subjectId: subject.config.subjectId,
-        subjectName: subject.subjectName,
-        subjectCode: subject.subjectCode,
-        assignedTeacherId: subject.config.assignedTeacherId,
-        assignedTeacherName: subject.teacherName,
-        evaluations: subjectEvaluationsPayload(
-          components.filter(
-            (component) => component.examSubjectConfigurationId === subject.config.id,
-          ),
-        ),
-      })),
+    subjects: (subjectsByClass.get(classConfig.id) ?? []).map((subject) => ({
+      id: subject.config.id,
+      subjectId: subject.config.subjectId,
+      subjectName: subject.subjectName,
+      subjectCode: subject.subjectCode,
+      assignedTeacherId: subject.config.assignedTeacherId,
+      assignedTeacherName: subject.teacherName,
+      evaluations: subjectEvaluationsPayload(componentsByConfig.get(subject.config.id) ?? []),
+    })),
   }));
   return serializeExamSummary(
     row,
@@ -365,8 +373,7 @@ function subjectEvaluationsPayload(
     }));
 }
 
-async function subjectConfigPayload(
-  schoolId: string,
+function subjectConfigPayload(
   row: SubjectConfigRow,
   components: Array<typeof assessmentComponents.$inferSelect>,
   assignments: Awaited<ReturnType<typeof repo.listExamTeacherAssignments>>,
@@ -380,9 +387,6 @@ async function subjectConfigPayload(
   const exempted = sheetCounts?.get('EXEMPTED') ?? 0;
   const notEntered = sheetCounts?.get('NOT_ENTERED') ?? 0;
   const hasMarks = sheet ? present + absent + exempted > 0 : false;
-  const ownComponents = components.filter(
-    (component) => component.examSubjectConfigurationId === row.config.id,
-  );
 
   return {
     id: row.config.id,
@@ -391,7 +395,7 @@ async function subjectConfigPayload(
     subjectCode: row.subjectCode,
     classId: row.classId,
     className: row.className,
-    fullMarks: sumMoney(ownComponents.map((component) => moneyValue(component.maxMarks))),
+    fullMarks: sumMoney(components.map((component) => moneyValue(component.maxMarks))),
     gradingSchemeId: row.config.gradingSchemeId,
     gradingSchemeName: row.gradingSchemeName,
     isOptional: row.config.isOptional,
@@ -400,19 +404,17 @@ async function subjectConfigPayload(
     assignedTeacherName: row.teacherName,
     displayOrder: row.config.displayOrder,
     status: row.config.status,
-    evaluations: subjectEvaluationsPayload(ownComponents),
-    schedule: scheduleFromEvaluations(ownComponents),
+    evaluations: subjectEvaluationsPayload(components),
+    schedule: scheduleFromEvaluations(components),
     hasMarks,
-    components: componentPayload(ownComponents),
-    additionalTeachers: assignments
-      .filter((assignment) => assignment.examSubjectConfigurationId === row.config.id)
-      .map((assignment) => ({
-        id: assignment.id,
-        teacherId: assignment.teacherId,
-        teacherName: assignment.teacherName,
-        teacherEmail: assignment.teacherEmail,
-        createdAt: assignment.createdAt.toISOString(),
-      })),
+    components: componentPayload(components),
+    additionalTeachers: assignments.map((assignment) => ({
+      id: assignment.id,
+      teacherId: assignment.teacherId,
+      teacherName: assignment.teacherName,
+      teacherEmail: assignment.teacherEmail,
+      createdAt: assignment.createdAt.toISOString(),
+    })),
     marksheet: sheet
       ? {
           id: sheet.marksheet.id,
@@ -471,12 +473,38 @@ export async function listExaminations(
   auth: AuthContext,
   query: { academicYearId?: string; classId?: string; status?: 'UNLOCKED' | 'LOCKED'; q?: string },
 ) {
+  const schoolId = auth.user.schoolId;
   const rows = await repo.listExaminations(
-    auth.user.schoolId,
+    schoolId,
     query,
     auth.user.role === 'TEACHER' ? auth.user.id : undefined,
   );
-  return Promise.all(rows.map((row) => examSummary(row)));
+  if (rows.length === 0) return [];
+  const examinationIds = rows.map((row) => row.exam.id);
+  const [classConfigs, subjectRows, sheets, evaluations] = await Promise.all([
+    repo.listClassConfigsForExams(schoolId, examinationIds),
+    repo.listSubjectConfigsForExams(schoolId, examinationIds),
+    repo.listMarksheetsForExams(schoolId, examinationIds),
+    repo.listExamEvaluationsForExams(schoolId, examinationIds),
+  ]);
+  const components = await repo.listComponents(
+    schoolId,
+    subjectRows.map((subject) => subject.config.id),
+  );
+  const classConfigsByExam = groupBy(classConfigs, (item) => item.examId);
+  const subjectsByExam = groupBy(subjectRows, (item) => item.examId);
+  const sheetsByExam = groupBy(sheets, (item) => item.examId);
+  const evaluationsByExam = groupBy(evaluations, (item) => item.examinationId);
+  return rows.map((row) =>
+    examSummary(
+      row,
+      classConfigsByExam.get(row.exam.id) ?? [],
+      subjectsByExam.get(row.exam.id) ?? [],
+      sheetsByExam.get(row.exam.id) ?? [],
+      components,
+      evaluationsByExam.get(row.exam.id) ?? [],
+    ),
+  );
 }
 
 export async function getExamination(auth: AuthContext, id: string) {
@@ -505,62 +533,74 @@ export async function getExamination(auth: AuthContext, id: string) {
     ),
   ]);
   const sheetIds = sheets.map((sheet) => sheet.marksheet.id);
-  const rawCounts = await repo.listMarksheetStatusCounts(schoolId, sheetIds);
+  const [eligibleCounts, rawCounts] = await Promise.all([
+    repo.countEligibleStudentsByConfigs(
+      schoolId,
+      subjectRows
+        .filter((subject) => subject.config.status !== 'ARCHIVED')
+        .map((subject) => ({
+          configId: `${subject.classId}:${subject.config.subjectId}`,
+          academicYearId: row.exam.academicYearId,
+          classId: subject.classId,
+          subjectId: subject.config.subjectId,
+          isOptional: subject.config.isOptional,
+        })),
+    ),
+    repo.listMarksheetStatusCounts(schoolId, sheetIds),
+  ]);
   const statusCounts = new Map<string, Map<string, number>>();
   for (const count of rawCounts) {
     if (!statusCounts.has(count.marksheetId)) statusCounts.set(count.marksheetId, new Map());
     statusCounts.get(count.marksheetId)!.set(count.status, count.count);
   }
 
-  const classPayloads = await Promise.all(
-    classConfigs
-      .filter((classConfig) => !teacherId || subjectRows.some((subject) => subject.classId === classConfig.classId))
-      .map(async (classConfig) => {
-        const classSubjects = subjectRows.filter((subject) => subject.classId === classConfig.classId);
-        const subjectsPayload = await Promise.all(
-          classSubjects.map(async (subject) => {
-            const sheet = sheets.find(
-              (item) => item.marksheet.examSubjectConfigurationId === subject.config.id,
-            );
-            let totalStudents = 0;
-            if (subject.config.status !== 'ARCHIVED') {
-              const eligible = await repo.listEligibleStudents(
-                schoolId,
-                row.exam.academicYearId,
-                classConfig.classId,
-                subject.config.subjectId,
-                subject.config.isOptional,
-              );
-              totalStudents = eligible.length;
-            }
-            return subjectConfigPayload(
-              schoolId,
-              subject,
-              components,
-              assignments,
-              sheet,
-              statusCounts,
-              totalStudents,
-            );
-          }),
-        );
-        return {
-          id: classConfig.id,
-          classId: classConfig.classId,
-          className: classConfig.className,
-          classLevel: classConfig.classLevel,
-          createdAt: classConfig.createdAt.toISOString(),
-          subjects: subjectsPayload,
-          publication: {
-            publicationId: null,
-            status: 'UNPUBLISHED' as const,
-            currentVersion: 0,
-            publishedAt: null,
-            staleSource: false,
-          },
-        };
-      }),
+  const subjectsByClass = groupBy(subjectRows, (subject) => subject.classId);
+  const componentsByConfig = groupBy(components, (component) => component.examSubjectConfigurationId);
+  const assignmentsByConfig = groupBy(
+    assignments,
+    (assignment) => assignment.examSubjectConfigurationId,
   );
+  const sheetsByConfig = new Map(
+    sheets.map((sheet) => [sheet.marksheet.examSubjectConfigurationId, sheet]),
+  );
+
+  const classPayloads = classConfigs
+    .filter(
+      (classConfig) =>
+        !teacherId || subjectRows.some((subject) => subject.classId === classConfig.classId),
+    )
+    .map((classConfig) => {
+      const classSubjects = subjectsByClass.get(classConfig.classId) ?? [];
+      const subjectsPayload = classSubjects.map((subject) => {
+        const totalStudents =
+          subject.config.status === 'ARCHIVED'
+            ? 0
+            : (eligibleCounts.get(`${subject.classId}:${subject.config.subjectId}`) ?? 0);
+        return subjectConfigPayload(
+          subject,
+          componentsByConfig.get(subject.config.id) ?? [],
+          assignmentsByConfig.get(subject.config.id) ?? [],
+          sheetsByConfig.get(subject.config.id),
+          statusCounts,
+          totalStudents,
+        );
+      });
+      return {
+        id: classConfig.id,
+        classId: classConfig.classId,
+        className: classConfig.className,
+        classLevel: classConfig.classLevel,
+        createdAt: classConfig.createdAt.toISOString(),
+        subjects: subjectsPayload,
+        publication: {
+          publicationId: null,
+          status: 'UNPUBLISHED' as const,
+          currentVersion: 0,
+          publishedAt: null,
+          staleSource: false,
+        },
+      };
+    });
 
   const progress = progressFromDetail(classPayloads);
 
@@ -996,7 +1036,7 @@ async function deleteSubjectConfigTree(
  * trigger is disabled once around the whole teardown instead of once per
  * subject.
  */
-async function deleteSubjectConfigTrees(
+export async function deleteSubjectConfigTrees(
   tx: DbExecutor,
   schoolId: string,
   configIds: string[],

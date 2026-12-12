@@ -101,6 +101,7 @@ interface ExamClassScope {
 interface ReadinessQuery extends PublicationScope {
   page: number;
   pageSize: number;
+  incompleteClassId?: string;
 }
 
 interface ConfigIssue {
@@ -134,6 +135,7 @@ interface IncompleteStudent {
   studentId: string;
   rollNumber: string;
   studentName: string;
+  classId: string;
   className: string;
   missingSubjects: MissingSubjectDetail[];
 }
@@ -493,6 +495,7 @@ async function loadExamData(
         studentId: student.studentId,
         rollNumber,
         studentName: student.fullName,
+        classId: exam.classId,
         className: exam.className,
         missingSubjects,
       });
@@ -504,6 +507,7 @@ async function loadExamData(
         studentId: student.studentId,
         rollNumber,
         studentName: student.fullName,
+        classId: exam.classId,
         className: exam.className,
         missingSubjects: [],
       });
@@ -536,6 +540,7 @@ async function loadExamData(
           studentId: student.studentId,
           rollNumber,
           studentName: student.fullName,
+          classId: exam.classId,
           className: exam.className,
           missingSubjects: subjects
             .filter(
@@ -1378,6 +1383,15 @@ function summaryBlock(data: ExamResultData) {
   };
 }
 
+function classBreakdown(data: ExamResultData) {
+  return data.classes.map((entry) => ({
+    classId: entry.classId,
+    className: entry.className,
+    totalStudents: entry.data.students.size,
+    incompleteStudents: entry.data.incompleteStudents.length,
+  }));
+}
+
 function configBlocked(issues: ConfigIssue[]) {
   return new PublicationBlockedError(
     'RESULT_CONFIGURATION_INVALID',
@@ -1386,19 +1400,28 @@ function configBlocked(issues: ConfigIssue[]) {
   );
 }
 
-function incompleteBlocked(data: ExamResultData, page: number, pageSize: number) {
+function incompleteBlocked(
+  data: ExamResultData,
+  page: number,
+  pageSize: number,
+  incompleteClassId?: string,
+) {
+  const scopedStudents = incompleteClassId
+    ? data.incompleteStudents.filter((student) => student.classId === incompleteClassId)
+    : data.incompleteStudents;
   const skipped = (page - 1) * pageSize;
   return new PublicationBlockedError(
     'RESULT_INCOMPLETE',
     'Result cannot be published. Some student marks are missing.',
     {
       summary: summaryBlock(data),
-      incompleteStudents: data.incompleteStudents.slice(skipped, skipped + pageSize),
+      classBreakdown: classBreakdown(data),
+      incompleteStudents: scopedStudents.slice(skipped, skipped + pageSize),
       pagination: {
         page,
         limit: pageSize,
-        total: data.incompleteStudents.length,
-        totalPages: Math.max(1, Math.ceil(data.incompleteStudents.length / pageSize)),
+        total: scopedStudents.length,
+        totalPages: Math.max(1, Math.ceil(scopedStudents.length / pageSize)),
       },
     },
   );
@@ -1415,19 +1438,24 @@ function pendingBlocked(data: ExamResultData) {
   );
 }
 
-function assertPublishable(data: ExamResultData, page = 1, pageSize = 50): void {
+function assertPublishable(
+  data: ExamResultData,
+  page = 1,
+  pageSize = 50,
+  incompleteClassId?: string,
+): void {
   if (data.configIssues.length > 0) {
     throw configBlocked(data.configIssues);
   }
   if (data.incompleteStudents.length > 0 || data.missingEntries > 0) {
-    throw incompleteBlocked(data, page, pageSize);
+    throw incompleteBlocked(data, page, pageSize, incompleteClassId);
   }
   if (data.pendingMarksheets + data.rejectedMarksheets + data.unverifiedMarksheets > 0) {
     throw pendingBlocked(data);
   }
   const calculated = data.classes.reduce((sum, entry) => sum + entry.data.calculated.length, 0);
   if (calculated !== data.totalStudents) {
-    throw incompleteBlocked(data, page, pageSize);
+    throw incompleteBlocked(data, page, pageSize, incompleteClassId);
   }
 }
 
@@ -1840,7 +1868,7 @@ export async function getReadiness(
     },
     db,
   );
-  assertPublishable(data, query.page, query.pageSize);
+  assertPublishable(data, query.page, query.pageSize, query.incompleteClassId);
   const completionPercentage = data.expectedEntries === 0
     ? 0
     : Number(((data.completedEntries / data.expectedEntries) * 100).toFixed(2));

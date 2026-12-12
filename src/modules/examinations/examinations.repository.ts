@@ -205,6 +205,20 @@ export async function listExamEvaluations(schoolId: string, examinationId: strin
     .orderBy(asc(examEvaluations.evaluationType));
 }
 
+export async function listExamEvaluationsForExams(schoolId: string, examinationIds: string[]) {
+  if (examinationIds.length === 0) return [];
+  return db
+    .select()
+    .from(examEvaluations)
+    .where(
+      and(
+        eq(examEvaluations.schoolId, schoolId),
+        inArray(examEvaluations.examinationId, examinationIds),
+      ),
+    )
+    .orderBy(asc(examEvaluations.examinationId), asc(examEvaluations.evaluationType));
+}
+
 export async function listClassConfigs(schoolId: string, examinationId: string) {
   return db
     .select({
@@ -226,6 +240,31 @@ export async function listClassConfigs(schoolId: string, examinationId: string) 
       ),
     )
     .orderBy(asc(classes.level), asc(classes.name));
+}
+
+export async function listClassConfigsForExams(schoolId: string, examinationIds: string[]) {
+  if (examinationIds.length === 0) return [];
+  return db
+    .select({
+      examId: examClassConfigurations.examinationId,
+      id: examClassConfigurations.id,
+      classId: examClassConfigurations.classId,
+      className: classes.name,
+      classLevel: classes.level,
+      createdAt: examClassConfigurations.createdAt,
+    })
+    .from(examClassConfigurations)
+    .innerJoin(
+      classes,
+      and(eq(classes.schoolId, examClassConfigurations.schoolId), eq(classes.id, examClassConfigurations.classId)),
+    )
+    .where(
+      and(
+        eq(examClassConfigurations.schoolId, schoolId),
+        inArray(examClassConfigurations.examinationId, examinationIds),
+      ),
+    )
+    .orderBy(asc(examClassConfigurations.examinationId), asc(classes.level), asc(classes.name));
 }
 
 export async function findClassConfig(schoolId: string, id: string) {
@@ -349,6 +388,60 @@ export async function listSubjectConfigs(schoolId: string, examinationId: string
       ),
     )
     .orderBy(
+      asc(classes.level),
+      asc(examSubjectConfigurations.displayOrder),
+      asc(subjects.name),
+    );
+}
+
+export async function listSubjectConfigsForExams(schoolId: string, examinationIds: string[]) {
+  if (examinationIds.length === 0) return [];
+  return db
+    .select({
+      examId: examClassConfigurations.examinationId,
+      config: examSubjectConfigurations,
+      subjectName: subjects.name,
+      subjectCode: subjects.code,
+      className: classes.name,
+      classId: examClassConfigurations.classId,
+      teacherName: users.fullName,
+      gradingSchemeName: gradingSchemes.name,
+    })
+    .from(examSubjectConfigurations)
+    .innerJoin(
+      examClassConfigurations,
+      and(
+        eq(examClassConfigurations.schoolId, examSubjectConfigurations.schoolId),
+        eq(examClassConfigurations.id, examSubjectConfigurations.examClassConfigurationId),
+      ),
+    )
+    .innerJoin(
+      subjects,
+      and(eq(subjects.schoolId, examSubjectConfigurations.schoolId), eq(subjects.id, examSubjectConfigurations.subjectId)),
+    )
+    .innerJoin(
+      classes,
+      and(eq(classes.schoolId, examClassConfigurations.schoolId), eq(classes.id, examClassConfigurations.classId)),
+    )
+    .leftJoin(
+      users,
+      and(eq(users.schoolId, examSubjectConfigurations.schoolId), eq(users.id, examSubjectConfigurations.assignedTeacherId)),
+    )
+    .innerJoin(
+      gradingSchemes,
+      and(
+        eq(gradingSchemes.schoolId, examSubjectConfigurations.schoolId),
+        eq(gradingSchemes.id, examSubjectConfigurations.gradingSchemeId),
+      ),
+    )
+    .where(
+      and(
+        eq(examSubjectConfigurations.schoolId, schoolId),
+        inArray(examClassConfigurations.examinationId, examinationIds),
+      ),
+    )
+    .orderBy(
+      asc(examClassConfigurations.examinationId),
       asc(classes.level),
       asc(examSubjectConfigurations.displayOrder),
       asc(subjects.name),
@@ -504,6 +597,54 @@ export async function listMarksheetsForExam(schoolId: string, examinationId: str
     .orderBy(asc(classes.level), asc(subjects.name));
 }
 
+export async function listMarksheetsForExams(schoolId: string, examinationIds: string[]) {
+  if (examinationIds.length === 0) return [];
+  return db
+    .select({
+      examId: examClassConfigurations.examinationId,
+      marksheet: marksSheets,
+      classId: examClassConfigurations.classId,
+      className: classes.name,
+      subjectId: examSubjectConfigurations.subjectId,
+      subjectName: subjects.name,
+      configStatus: examSubjectConfigurations.status,
+    })
+    .from(marksSheets)
+    .innerJoin(
+      examSubjectConfigurations,
+      and(
+        eq(examSubjectConfigurations.schoolId, marksSheets.schoolId),
+        eq(examSubjectConfigurations.id, marksSheets.examSubjectConfigurationId),
+      ),
+    )
+    .innerJoin(
+      examClassConfigurations,
+      and(
+        eq(examClassConfigurations.schoolId, examSubjectConfigurations.schoolId),
+        eq(examClassConfigurations.id, examSubjectConfigurations.examClassConfigurationId),
+      ),
+    )
+    .innerJoin(
+      classes,
+      and(eq(classes.schoolId, examClassConfigurations.schoolId), eq(classes.id, examClassConfigurations.classId)),
+    )
+    .innerJoin(
+      subjects,
+      and(eq(subjects.schoolId, examSubjectConfigurations.schoolId), eq(subjects.id, examSubjectConfigurations.subjectId)),
+    )
+    .where(
+      and(
+        eq(marksSheets.schoolId, schoolId),
+        inArray(examClassConfigurations.examinationId, examinationIds),
+      ),
+    )
+    .orderBy(
+      asc(examClassConfigurations.examinationId),
+      asc(classes.level),
+      asc(subjects.name),
+    );
+}
+
 /** Narrows draft rows to the draft owner relevant to each marksheet. */
 function draftOwnerCondition(ownerBySheet?: Map<string, string>): SQL | undefined {
   if (!ownerBySheet || ownerBySheet.size === 0) return undefined;
@@ -523,15 +664,21 @@ export async function listMarksheetStatusCounts(
   ownerBySheet?: Map<string, string>,
 ) {
   if (marksheetIds.length === 0) return [];
-  const [accepted, drafts] = await Promise.all([
+  const [acceptedCounts, draftRows] = await Promise.all([
     db
       .select({
         marksheetId: studentMarks.marksSheetId,
-        studentId: studentMarks.studentId,
         status: studentMarks.status,
+        count: sql<number>`count(*)::int`,
       })
       .from(studentMarks)
-      .where(and(eq(studentMarks.schoolId, schoolId), inArray(studentMarks.marksSheetId, marksheetIds))),
+      .where(
+        and(
+          eq(studentMarks.schoolId, schoolId),
+          inArray(studentMarks.marksSheetId, marksheetIds),
+        ),
+      )
+      .groupBy(studentMarks.marksSheetId, studentMarks.status),
     db
       .select({
         marksheetId: studentMarkDrafts.marksSheetId,
@@ -547,27 +694,55 @@ export async function listMarksheetStatusCounts(
         ),
       ),
   ]);
+  if (draftRows.length === 0) return acceptedCounts;
 
-  // A draft row supersedes the accepted row while an edit is in progress.
-  const statusByStudent = new Map<string, { marksheetId: string; status: string }>();
-  for (const row of accepted) {
-    statusByStudent.set(`${row.marksheetId}:${row.studentId}`, {
-      marksheetId: row.marksheetId,
-      status: row.status,
-    });
+  // A draft row supersedes the accepted row for the same student. Fetch only
+  // the accepted rows that a draft can replace, then adjust the small grouped
+  // counts instead of streaming every student row to the application.
+  const draftByStudent = new Map<string, (typeof draftRows)[number]>();
+  for (const draft of draftRows) {
+    draftByStudent.set(`${draft.marksheetId}:${draft.studentId}`, draft);
   }
-  for (const row of drafts) {
-    statusByStudent.set(`${row.marksheetId}:${row.studentId}`, {
-      marksheetId: row.marksheetId,
-      status: row.status,
-    });
-  }
+  const draftSheetIds = [...new Set(draftRows.map((draft) => draft.marksheetId))];
+  const acceptedForDrafts = await db
+    .select({
+      marksheetId: studentMarks.marksSheetId,
+      studentId: studentMarks.studentId,
+      status: studentMarks.status,
+    })
+    .from(studentMarks)
+    .where(
+      and(
+        eq(studentMarks.schoolId, schoolId),
+        inArray(studentMarks.marksSheetId, draftSheetIds),
+      ),
+    );
+  const acceptedByStudent = new Map(
+    acceptedForDrafts.map((row) => [`${row.marksheetId}:${row.studentId}`, row]),
+  );
+
   const counts = new Map<string, { marksheetId: string; status: string; count: number }>();
-  for (const row of statusByStudent.values()) {
-    const key = `${row.marksheetId}:${row.status}`;
-    const current = counts.get(key) ?? { marksheetId: row.marksheetId, status: row.status, count: 0 };
-    current.count += 1;
-    counts.set(key, current);
+  for (const row of acceptedCounts) {
+    counts.set(`${row.marksheetId}:${row.status}`, {
+      marksheetId: row.marksheetId,
+      status: row.status,
+      count: row.count,
+    });
+  }
+  const adjust = (marksheetId: string, status: string, delta: number) => {
+    const key = `${marksheetId}:${status}`;
+    const current = counts.get(key);
+    if (!current) {
+      if (delta > 0) counts.set(key, { marksheetId, status, count: delta });
+      return;
+    }
+    current.count += delta;
+    if (current.count <= 0) counts.delete(key);
+  };
+  for (const draft of draftByStudent.values()) {
+    const accepted = acceptedByStudent.get(`${draft.marksheetId}:${draft.studentId}`);
+    if (accepted) adjust(accepted.marksheetId, accepted.status, -1);
+    adjust(draft.marksheetId, draft.status, 1);
   }
   return [...counts.values()];
 }
@@ -1248,6 +1423,103 @@ export async function listMarksheetComponentsByConfigs(schoolId: string, configI
  * Eligible-student counts for several marksheet configs at once. Configs that
  * share an academic year / class / subject / optionality are queried once.
  */
+/**
+ * Counts active students for many (year, class, subject, optionality) keys in
+ * two grouped queries instead of one roster query per subject.
+ */
+async function countEligibleStudentsByKeys(
+  schoolId: string,
+  configs: Array<{
+    academicYearId: string;
+    classId: string;
+    subjectId: string;
+    isOptional: boolean;
+  }>,
+): Promise<Map<string, number>> {
+  const unique = new Map<string, (typeof configs)[number]>();
+  for (const config of configs) {
+    unique.set(
+      `${config.academicYearId}|${config.classId}|${config.subjectId}|${config.isOptional}`,
+      config,
+    );
+  }
+  const values = [...unique.values()];
+  if (values.length === 0) return new Map();
+  const academicYearIds = [...new Set(values.map((config) => config.academicYearId))];
+  const classIds = [...new Set(values.map((config) => config.classId))];
+  const [totals, optionalCounts] = await Promise.all([
+    db
+      .select({
+        academicYearId: students.academicYearId,
+        classId: students.classId,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(students)
+      .where(
+        and(
+          eq(students.schoolId, schoolId),
+          inArray(students.academicYearId, academicYearIds),
+          inArray(students.classId, classIds),
+          eq(students.status, 'ACTIVE'),
+        ),
+      )
+      .groupBy(students.academicYearId, students.classId),
+    db
+      .select({
+        academicYearId: students.academicYearId,
+        classId: students.classId,
+        subjectId: studentSubjectRegistrations.subjectId,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(students)
+      .innerJoin(
+        studentSubjectRegistrations,
+        and(
+          eq(studentSubjectRegistrations.schoolId, students.schoolId),
+          eq(studentSubjectRegistrations.studentId, students.id),
+          eq(studentSubjectRegistrations.academicYearId, students.academicYearId),
+          eq(studentSubjectRegistrations.classId, students.classId),
+          eq(studentSubjectRegistrations.status, 'ACTIVE'),
+        ),
+      )
+      .where(
+        and(
+          eq(students.schoolId, schoolId),
+          inArray(students.academicYearId, academicYearIds),
+          inArray(students.classId, classIds),
+          eq(students.status, 'ACTIVE'),
+        ),
+      )
+      .groupBy(
+        students.academicYearId,
+        students.classId,
+        studentSubjectRegistrations.subjectId,
+      ),
+  ]);
+
+  const totalByClass = new Map(
+    totals.map((row) => [`${row.academicYearId}|${row.classId}`, row.count]),
+  );
+  const optionalBySubject = new Map(
+    optionalCounts.map((row) => [
+      `${row.academicYearId}|${row.classId}|${row.subjectId}`,
+      row.count,
+    ]),
+  );
+  const counts = new Map<string, number>();
+  for (const config of values) {
+    const classKey = `${config.academicYearId}|${config.classId}`;
+    const subjectKey = `${classKey}|${config.subjectId}`;
+    counts.set(
+      `${subjectKey}|${config.isOptional}`,
+      config.isOptional
+        ? (optionalBySubject.get(subjectKey) ?? 0)
+        : (totalByClass.get(classKey) ?? 0),
+    );
+  }
+  return counts;
+}
+
 export async function countEligibleStudentsByConfigs(
   schoolId: string,
   configs: Array<{
@@ -1258,56 +1530,13 @@ export async function countEligibleStudentsByConfigs(
     isOptional: boolean;
   }>,
 ): Promise<Map<string, number>> {
-  const unique = new Map<string, (typeof configs)[number]>();
-  for (const config of configs) {
-    unique.set(`${config.academicYearId}|${config.classId}|${config.subjectId}|${config.isOptional}`, config);
-  }
-
-  const counted = await Promise.all(
-    [...unique.values()].map(async (config) => {
-      const conditions: SQL[] = [
-        eq(students.schoolId, schoolId),
-        eq(students.academicYearId, config.academicYearId),
-        eq(students.classId, config.classId),
-        eq(students.status, 'ACTIVE'),
-      ];
-      if (config.isOptional) {
-        conditions.push(
-          exists(
-            db
-              .select({ one: sql`1` })
-              .from(studentSubjectRegistrations)
-              .where(
-                and(
-                  eq(studentSubjectRegistrations.schoolId, students.schoolId),
-                  eq(studentSubjectRegistrations.studentId, students.id),
-                  eq(studentSubjectRegistrations.academicYearId, config.academicYearId),
-                  eq(studentSubjectRegistrations.classId, config.classId),
-                  eq(studentSubjectRegistrations.subjectId, config.subjectId),
-                  eq(studentSubjectRegistrations.status, 'ACTIVE'),
-                ),
-              ),
-          ),
-        );
-      }
-      const [row] = await db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(students)
-        .where(and(...conditions));
-      return { config, count: row?.count ?? 0 };
-    }),
-  );
-
-  const countsByKey = new Map(
-    counted.map(({ config, count }) => [
-      `${config.academicYearId}|${config.classId}|${config.subjectId}|${config.isOptional}`,
-      count,
-    ]),
-  );
+  const countsByKey = await countEligibleStudentsByKeys(schoolId, configs);
   return new Map(
     configs.map((config) => [
       config.configId,
-      countsByKey.get(`${config.academicYearId}|${config.classId}|${config.subjectId}|${config.isOptional}`) ?? 0,
+      countsByKey.get(
+        `${config.academicYearId}|${config.classId}|${config.subjectId}|${config.isOptional}`,
+      ) ?? 0,
     ]),
   );
 }

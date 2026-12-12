@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne } from 'drizzle-orm';
 import { db, type DbExecutor } from '../../db/db.js';
 import {
   academicYears,
@@ -10,6 +10,7 @@ import {
   studentSubjectRegistrations,
   students,
   subjects,
+  teacherSubjectAssignments,
   type ClassSubject,
   type SchoolClass,
 } from '../../db/schema/index.js';
@@ -168,28 +169,87 @@ export async function deleteClassSubjectsByIds(
   return rows.length;
 }
 
-/** One grouped query so a curriculum reconcile can check every removal at once. */
-export async function countActiveRegistrationsBySubject(
+/** Exam subject configurations attached to the given class/year/subjects. */
+export async function listExamSubjectConfigIds(
+  executor: DbExecutor,
   schoolId: string,
   academicYearId: string,
   classId: string,
-): Promise<Map<string, number>> {
-  const rows = await db
-    .select({
-      subjectId: studentSubjectRegistrations.subjectId,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(studentSubjectRegistrations)
+  subjectIds: string[],
+): Promise<string[]> {
+  if (subjectIds.length === 0) return [];
+  const rows = await executor
+    .select({ id: examSubjectConfigurations.id })
+    .from(examSubjectConfigurations)
+    .innerJoin(
+      examClassConfigurations,
+      and(
+        eq(examClassConfigurations.schoolId, examSubjectConfigurations.schoolId),
+        eq(examClassConfigurations.id, examSubjectConfigurations.examClassConfigurationId),
+      ),
+    )
+    .innerJoin(
+      examinations,
+      and(
+        eq(examinations.schoolId, examClassConfigurations.schoolId),
+        eq(examinations.id, examClassConfigurations.examinationId),
+      ),
+    )
+    .where(
+      and(
+        eq(examSubjectConfigurations.schoolId, schoolId),
+        eq(examinations.academicYearId, academicYearId),
+        eq(examClassConfigurations.classId, classId),
+        inArray(examSubjectConfigurations.subjectId, subjectIds),
+      ),
+    );
+  return rows.map((row) => row.id);
+}
+
+/** Clears student optional-subject choices before the class link is removed. */
+export async function deleteStudentRegistrationsForClassSubjects(
+  executor: DbExecutor,
+  schoolId: string,
+  academicYearId: string,
+  classId: string,
+  subjectIds: string[],
+): Promise<number> {
+  if (subjectIds.length === 0) return 0;
+  const rows = await executor
+    .delete(studentSubjectRegistrations)
     .where(
       and(
         eq(studentSubjectRegistrations.schoolId, schoolId),
         eq(studentSubjectRegistrations.academicYearId, academicYearId),
         eq(studentSubjectRegistrations.classId, classId),
-        eq(studentSubjectRegistrations.status, 'ACTIVE'),
+        inArray(studentSubjectRegistrations.subjectId, subjectIds),
       ),
     )
-    .groupBy(studentSubjectRegistrations.subjectId);
-  return new Map(rows.map((row) => [row.subjectId, row.count]));
+    .returning({ id: studentSubjectRegistrations.id });
+  return rows.length;
+}
+
+/** Clears teacher grants for a subject that is leaving the curriculum. */
+export async function deleteTeacherAssignmentsForClassSubjects(
+  executor: DbExecutor,
+  schoolId: string,
+  academicYearId: string,
+  classId: string,
+  subjectIds: string[],
+): Promise<number> {
+  if (subjectIds.length === 0) return 0;
+  const rows = await executor
+    .delete(teacherSubjectAssignments)
+    .where(
+      and(
+        eq(teacherSubjectAssignments.schoolId, schoolId),
+        eq(teacherSubjectAssignments.academicYearId, academicYearId),
+        eq(teacherSubjectAssignments.classId, classId),
+        inArray(teacherSubjectAssignments.subjectId, subjectIds),
+      ),
+    )
+    .returning({ id: teacherSubjectAssignments.id });
+  return rows.length;
 }
 
 export async function findClassSubject(
@@ -311,26 +371,5 @@ export async function deleteClassSubject(
     .where(and(eq(classSubjects.schoolId, schoolId), eq(classSubjects.id, id)))
     .returning({ id: classSubjects.id });
   return rows.length > 0;
-}
-
-export async function countRegistrationsForClassSubject(
-  schoolId: string,
-  academicYearId: string,
-  classId: string,
-  subjectId: string,
-): Promise<number> {
-  const rows = await db
-    .select({ id: studentSubjectRegistrations.id })
-    .from(studentSubjectRegistrations)
-    .where(
-      and(
-        eq(studentSubjectRegistrations.schoolId, schoolId),
-        eq(studentSubjectRegistrations.subjectId, subjectId),
-        eq(studentSubjectRegistrations.status, 'ACTIVE'),
-        eq(studentSubjectRegistrations.academicYearId, academicYearId),
-        eq(studentSubjectRegistrations.classId, classId),
-      ),
-    );
-  return rows.length;
 }
 

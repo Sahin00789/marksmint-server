@@ -15,6 +15,7 @@ export const readinessQuerySchema = z
     publicationType: publicationTypeSchema,
     academicYearId: uuidSchema,
     classId: uuidSchema.optional(),
+    incompleteClassId: uuidSchema.optional(),
     examinationId: uuidSchema.optional(),
     overallPolicyId: uuidSchema.optional(),
     page: z.coerce.number().int().min(1).default(1),
