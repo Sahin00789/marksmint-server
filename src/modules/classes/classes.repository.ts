@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, ne } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { db, type DbExecutor } from '../../db/db.js';
 import {
   academicYears,
@@ -359,6 +359,75 @@ export async function syncExamSubjectCountInAggregate(
       ),
     );
   return configs.length;
+}
+
+export async function updateClassSubjectsBatch(
+  executor: DbExecutor,
+  schoolId: string,
+  updates: Array<{
+    id: string;
+    isOptional: boolean;
+    countInAggregate: boolean;
+    displayOrder: number;
+  }>,
+): Promise<void> {
+  if (updates.length === 0) return;
+  const values = sql.join(
+    updates.map(
+      (update) =>
+        sql`(${update.id}::uuid, ${update.isOptional}::boolean, ${update.countInAggregate}::boolean, ${update.displayOrder}::int)`,
+    ),
+    sql`, `,
+  );
+  await executor.execute(sql`
+    UPDATE class_subjects AS c
+    SET is_optional = v.is_optional,
+        count_in_aggregate = v.count_in_aggregate,
+        display_order = v.display_order
+    FROM (VALUES ${values}) AS v(id, is_optional, count_in_aggregate, display_order)
+    WHERE c.school_id = ${schoolId} AND c.id = v.id
+  `);
+}
+
+/**
+ * Propagate the class-subject aggregate flag to exam subject snapshots in one
+ * statement when many curriculum rows change together.
+ */
+export async function syncExamSubjectCountInAggregateBatch(
+  executor: DbExecutor,
+  schoolId: string,
+  updates: Array<{
+    academicYearId: string;
+    classId: string;
+    subjectId: string;
+    countInAggregate: boolean;
+  }>,
+): Promise<void> {
+  if (updates.length === 0) return;
+  const values = sql.join(
+    updates.map(
+      (update) =>
+        sql`(${update.academicYearId}::uuid, ${update.classId}::uuid, ${update.subjectId}::uuid, ${update.countInAggregate}::boolean)`,
+    ),
+    sql`, `,
+  );
+  await executor.execute(sql`
+    UPDATE exam_subject_configurations AS c
+    SET count_in_aggregate = v.count_in_aggregate
+    FROM (VALUES ${values}) AS v(academic_year_id, class_id, subject_id, count_in_aggregate)
+    WHERE c.school_id = ${schoolId}
+      AND EXISTS (
+        SELECT 1
+        FROM exam_class_configurations AS cc
+        INNER JOIN examinations AS e
+          ON e.school_id = cc.school_id AND e.id = cc.examination_id
+        WHERE cc.school_id = c.school_id
+          AND cc.id = c.exam_class_configuration_id
+          AND cc.class_id = v.class_id
+          AND e.academic_year_id = v.academic_year_id
+      )
+      AND c.subject_id = v.subject_id
+  `);
 }
 
 export async function deleteClassSubject(

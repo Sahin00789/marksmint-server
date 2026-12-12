@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db, type DbExecutor, type Tx } from '../../db/db.js';
 import {
   marksheetEvaluationStatuses,
@@ -249,73 +249,187 @@ export async function transitionEvaluation(
     throw notFound('This evaluation is not part of the marksheet.');
   }
   const now = new Date();
-  const patch: Partial<typeof marksheetEvaluationStatuses.$inferInsert> = {
+  const next = nextEvaluationState(current, input, now);
+  const [updated] = await tx
+    .update(marksheetEvaluationStatuses)
+    .set({
+      status: next.status,
+      version: next.version,
+      updatedAt: next.updatedAt,
+      ownerUserId: next.ownerUserId,
+      submittedAt: next.submittedAt,
+      approvedAt: next.approvedAt,
+      approvedBy: next.approvedBy,
+      verifiedAt: next.verifiedAt,
+      verifiedBy: next.verifiedBy,
+      completedAt: next.completedAt,
+      completedBy: next.completedBy,
+      rejectedAt: next.rejectedAt,
+      rejectedBy: next.rejectedBy,
+      rejectionReason: next.rejectionReason,
+      reopenedAt: next.reopenedAt,
+      reopenedBy: next.reopenedBy,
+      reopenReason: next.reopenReason,
+    })
+    .where(eq(marksheetEvaluationStatuses.id, current.id))
+    .returning();
+  return updated!;
+}
+
+/**
+ * Applies several evaluation transitions with one row lock and one UPDATE per
+ * marksheet. Approving or rejecting all evaluations used to issue two queries
+ * per component.
+ */
+export async function transitionEvaluationsBatch(
+  tx: Tx,
+  inputs: EvaluationTransition[],
+): Promise<void> {
+  if (inputs.length === 0) return;
+  const byMarksheet = new Map<string, EvaluationTransition[]>();
+  for (const input of inputs) {
+    const key = `${input.schoolId}:${input.marksheetId}`;
+    const list = byMarksheet.get(key) ?? [];
+    list.push(input);
+    byMarksheet.set(key, list);
+  }
+
+  for (const group of byMarksheet.values()) {
+    const schoolId = group[0]!.schoolId;
+    const marksheetId = group[0]!.marksheetId;
+    const componentIds = [...new Set(group.map((input) => input.componentId))];
+    const currentRows = await tx
+      .select()
+      .from(marksheetEvaluationStatuses)
+      .where(
+        and(
+          eq(marksheetEvaluationStatuses.schoolId, schoolId),
+          eq(marksheetEvaluationStatuses.marksheetId, marksheetId),
+          inArray(marksheetEvaluationStatuses.assessmentComponentId, componentIds),
+        ),
+      )
+      .for('update');
+    const currentByComponent = new Map(
+      currentRows.map((row) => [row.assessmentComponentId, row]),
+    );
+    if (componentIds.some((componentId) => !currentByComponent.has(componentId))) {
+      throw notFound('This evaluation is not part of the marksheet.');
+    }
+
+    const now = new Date();
+    const nextByComponent = new Map<string, MarksheetEvaluationStatus>();
+    for (const input of group) {
+      const current =
+        nextByComponent.get(input.componentId) ?? currentByComponent.get(input.componentId)!;
+      nextByComponent.set(input.componentId, nextEvaluationState(current, input, now));
+    }
+
+    const timestamp = (value: Date | null) =>
+      value === null ? sql`null::timestamptz` : sql`${value.toISOString()}::timestamptz`;
+    const uuid = (value: string | null) =>
+      value === null ? sql`null::uuid` : sql`${value}::uuid`;
+    const text = (value: string | null) =>
+      value === null ? sql`null::text` : sql`${value}::text`;
+    const values = sql.join(
+      [...nextByComponent.values()].map(
+        (row) =>
+          sql`(${row.id}::uuid, ${row.status}::marksheet_status, ${row.version}::integer, ${uuid(row.ownerUserId)}, ${timestamp(row.submittedAt)}, ${timestamp(row.verifiedAt)}, ${uuid(row.verifiedBy)}, ${timestamp(row.approvedAt)}, ${uuid(row.approvedBy)}, ${timestamp(row.completedAt)}, ${uuid(row.completedBy)}, ${timestamp(row.rejectedAt)}, ${uuid(row.rejectedBy)}, ${text(row.rejectionReason)}, ${timestamp(row.reopenedAt)}, ${uuid(row.reopenedBy)}, ${text(row.reopenReason)}, ${timestamp(row.updatedAt)})`,
+      ),
+      sql`, `,
+    );
+    await tx.execute(sql`
+      UPDATE marksheet_evaluation_statuses AS s
+      SET status = v.status,
+          version = v.version,
+          owner_user_id = v.owner_user_id,
+          submitted_at = v.submitted_at,
+          verified_at = v.verified_at,
+          verified_by = v.verified_by,
+          approved_at = v.approved_at,
+          approved_by = v.approved_by,
+          completed_at = v.completed_at,
+          completed_by = v.completed_by,
+          rejected_at = v.rejected_at,
+          rejected_by = v.rejected_by,
+          rejection_reason = v.rejection_reason,
+          reopened_at = v.reopened_at,
+          reopened_by = v.reopened_by,
+          reopen_reason = v.reopen_reason,
+          updated_at = v.updated_at
+      FROM (VALUES ${values}) AS v(id, status, version, owner_user_id, submitted_at, verified_at, verified_by, approved_at, approved_by, completed_at, completed_by, rejected_at, rejected_by, rejection_reason, reopened_at, reopened_by, reopen_reason, updated_at)
+      WHERE s.school_id = ${schoolId} AND s.id = v.id
+    `);
+  }
+}
+
+/** Computes the complete next lifecycle row for one transition. */
+function nextEvaluationState(
+  current: MarksheetEvaluationStatus,
+  input: EvaluationTransition,
+  now: Date,
+): MarksheetEvaluationStatus {
+  const next: MarksheetEvaluationStatus = {
+    ...current,
     status: input.status,
     version: current.version + 1,
     updatedAt: now,
   };
   if (input.status === 'SUBMITTED') {
-    patch.ownerUserId = input.actorId;
-    patch.submittedAt = now;
-    patch.rejectedAt = null;
-    patch.rejectedBy = null;
-    patch.rejectionReason = null;
-    patch.reopenedAt = null;
-    patch.reopenedBy = null;
-    patch.reopenReason = null;
+    next.ownerUserId = input.actorId;
+    next.submittedAt = now;
+    next.rejectedAt = null;
+    next.rejectedBy = null;
+    next.rejectionReason = null;
+    next.reopenedAt = null;
+    next.reopenedBy = null;
+    next.reopenReason = null;
   } else if (input.status === 'APPROVED' || input.status === 'COMPLETED') {
     // Approval and completion are recorded on the same evaluation row. The
     // approval action completes by default, but callers can stop at APPROVED
     // and finalize later. Legacy verification fields are kept in sync for
     // older readers that still look for them.
-    patch.approvedAt = current.approvedAt ?? now;
-    patch.approvedBy = current.approvedBy ?? input.actorId;
-    patch.verifiedAt = now;
-    patch.verifiedBy = input.actorId;
-    patch.ownerUserId = null;
-    patch.submittedAt = null;
-    patch.rejectedAt = null;
-    patch.rejectedBy = null;
-    patch.rejectionReason = null;
+    next.approvedAt = current.approvedAt ?? now;
+    next.approvedBy = current.approvedBy ?? input.actorId;
+    next.verifiedAt = now;
+    next.verifiedBy = input.actorId;
+    next.ownerUserId = null;
+    next.submittedAt = null;
+    next.rejectedAt = null;
+    next.rejectedBy = null;
+    next.rejectionReason = null;
     if (input.status === 'COMPLETED') {
-      patch.completedAt = now;
-      patch.completedBy = input.actorId;
+      next.completedAt = now;
+      next.completedBy = input.actorId;
     }
   } else if (input.status === 'REJECTED') {
     // A returned evaluation is no longer approved or complete.
-    patch.approvedAt = null;
-    patch.approvedBy = null;
-    patch.verifiedAt = null;
-    patch.verifiedBy = null;
-    patch.completedAt = null;
-    patch.completedBy = null;
-    patch.rejectedAt = now;
-    patch.rejectedBy = input.actorId;
-    patch.rejectionReason = input.reason ?? null;
+    next.approvedAt = null;
+    next.approvedBy = null;
+    next.verifiedAt = null;
+    next.verifiedBy = null;
+    next.completedAt = null;
+    next.completedBy = null;
+    next.rejectedAt = now;
+    next.rejectedBy = input.actorId;
+    next.rejectionReason = input.reason ?? null;
   } else {
     // Re-drafting restarts the evaluation lifecycle from scratch. Stale
     // approval/completion timestamps would otherwise make a later
     // approval-without-completion look already completed.
-    patch.approvedAt = null;
-    patch.approvedBy = null;
-    patch.verifiedAt = null;
-    patch.verifiedBy = null;
-    patch.completedAt = null;
-    patch.completedBy = null;
-    patch.ownerUserId = null;
-    patch.submittedAt = null;
-    patch.rejectedAt = null;
-    patch.rejectedBy = null;
-    patch.rejectionReason = null;
-    patch.reopenedAt = now;
-    patch.reopenedBy = input.actorId;
-    patch.reopenReason = input.reason ?? null;
+    next.approvedAt = null;
+    next.approvedBy = null;
+    next.verifiedAt = null;
+    next.verifiedBy = null;
+    next.completedAt = null;
+    next.completedBy = null;
+    next.ownerUserId = null;
+    next.submittedAt = null;
+    next.rejectedAt = null;
+    next.rejectedBy = null;
+    next.rejectionReason = null;
+    next.reopenedAt = now;
+    next.reopenedBy = input.actorId;
+    next.reopenReason = input.reason ?? null;
   }
-
-  const [updated] = await tx
-    .update(marksheetEvaluationStatuses)
-    .set(patch)
-    .where(eq(marksheetEvaluationStatuses.id, current.id))
-    .returning();
-  return updated!;
+  return next;
 }

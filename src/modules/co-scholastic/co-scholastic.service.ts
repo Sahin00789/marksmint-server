@@ -274,9 +274,15 @@ export async function saveClassActivities(
         })),
       );
     }
-    for (const [activityId, displayOrder] of toUpdate) {
-      const existing = existingByActivity.get(activityId)!;
-      await repo.updateClassActivity(tx, auth.school.id, existing.id, { displayOrder });
+    if (toUpdate.length > 0) {
+      await repo.updateClassActivityDisplayOrders(
+        tx,
+        auth.school.id,
+        toUpdate.map(([activityId, displayOrder]) => ({
+          id: existingByActivity.get(activityId)!.id,
+          displayOrder,
+        })),
+      );
     }
     if (toRemove.length > 0) {
       await repo.deleteClassActivitiesByIds(

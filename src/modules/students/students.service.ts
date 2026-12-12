@@ -507,17 +507,19 @@ export async function updateStudentSubjectsBatch(
       }
     }
     await repo.upsertRegistrationsBatch(tx, values);
-    for (const [studentId, subjectIds] of byStudent) {
-      const student = studentById.get(studentId)!;
-      await repo.dropRegistrations(
-        tx,
-        auth.school.id,
-        studentId,
-        student.academicYearId!,
-        student.classId!,
-        subjectIds,
-      );
-    }
+    await repo.dropRegistrationsBatch(
+      tx,
+      auth.school.id,
+      [...byStudent.entries()].map(([studentId, subjectIds]) => {
+        const student = studentById.get(studentId)!;
+        return {
+          studentId,
+          academicYearId: student.academicYearId!,
+          classId: student.classId!,
+          keepSubjectIds: subjectIds,
+        };
+      }),
+    );
   });
 
   return { updated: byStudent.size };

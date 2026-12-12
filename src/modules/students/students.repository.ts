@@ -508,6 +508,44 @@ export async function dropRegistrations(
     );
 }
 
+/** Drops the unselected optional subjects for many students in one statement. */
+export async function dropRegistrationsBatch(
+  executor: DbExecutor,
+  schoolId: string,
+  rows: Array<{
+    studentId: string;
+    academicYearId: string;
+    classId: string;
+    keepSubjectIds: string[];
+  }>,
+): Promise<void> {
+  if (rows.length === 0) return;
+  const values = sql.join(
+    rows.map((row) => {
+      const keep =
+        row.keepSubjectIds.length === 0
+          ? sql`'{}'::uuid[]`
+          : sql`ARRAY[${sql.join(
+              row.keepSubjectIds.map((id) => sql`${id}::uuid`),
+              sql`, `,
+            )}]::uuid[]`;
+      return sql`(${row.studentId}::uuid, ${row.academicYearId}::uuid, ${row.classId}::uuid, ${keep})`;
+    }),
+    sql`, `,
+  );
+  await executor.execute(sql`
+    UPDATE student_subject_registrations AS r
+    SET status = 'DROPPED', updated_at = now()
+    FROM (VALUES ${values}) AS v(student_id, academic_year_id, class_id, keep_ids)
+    WHERE r.school_id = ${schoolId}
+      AND r.student_id = v.student_id
+      AND r.academic_year_id = v.academic_year_id
+      AND r.class_id = v.class_id
+      AND r.status = 'ACTIVE'
+      AND r.subject_id <> ALL(v.keep_ids)
+  `);
+}
+
 export async function teacherCanReadStudent(
   schoolId: string,
   teacherId: string,

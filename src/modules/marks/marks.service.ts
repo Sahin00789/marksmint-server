@@ -647,19 +647,35 @@ async function seedDraftsFromAccepted(
   const acceptedByMarkId = new Map(usableRows.map((row) => [row.id, row]));
   const now = new Date();
 
-  for (const accepted of usableRows) {
-    await tx
-      .update(studentMarkDrafts)
-      .set({
-        status: accepted.status,
-        totalObtained: accepted.totalObtained,
-        note: accepted.note,
-        lastUpdatedSource: accepted.lastUpdatedSource,
-        enteredBy: accepted.enteredBy,
-        enteredAt: accepted.enteredAt,
-        updatedAt: now,
-      })
-      .where(eq(studentMarkDrafts.id, draftByStudent.get(accepted.studentId)!));
+  if (usableRows.length > 0) {
+    const updates = usableRows.map((accepted) => ({
+      id: draftByStudent.get(accepted.studentId)!,
+      status: accepted.status,
+      totalObtained: accepted.totalObtained,
+      note: accepted.note,
+      lastUpdatedSource: accepted.lastUpdatedSource,
+      enteredBy: accepted.enteredBy,
+      enteredAt: accepted.enteredAt,
+    }));
+    const values = sql.join(
+      updates.map(
+        (update) =>
+          sql`(${update.id}::uuid, ${update.status}::mark_entry_status, ${update.totalObtained}::numeric, ${update.note}::text, ${update.lastUpdatedSource}::marks_entry_source, ${update.enteredBy}::uuid, ${update.enteredAt?.toISOString() ?? null}::timestamptz, ${now.toISOString()}::timestamptz)`,
+      ),
+      sql`, `,
+    );
+    await tx.execute(sql`
+      UPDATE student_mark_drafts AS d
+      SET status = v.status,
+          total_obtained = v.total_obtained,
+          note = v.note,
+          last_updated_source = v.last_updated_source,
+          entered_by = v.entered_by,
+          entered_at = v.entered_at,
+          updated_at = v.updated_at
+      FROM (VALUES ${values}) AS v(id, status, total_obtained, note, last_updated_source, entered_by, entered_at, updated_at)
+      WHERE d.school_id = ${schoolId} AND d.id = v.id
+    `);
   }
 
   const componentValues = acceptedComponents.flatMap((component) => {
@@ -1279,20 +1295,24 @@ export async function applyMarksImport(
 
   const changes = await applyEntries(tx, header, input, actorId, partial, 'EXCEL');
   const now = new Date();
-  for (const componentId of incomingComponentIds) {
-    const status = statusByComponent.get(componentId) ?? 'DRAFT';
-    if (status !== 'REJECTED' && !redraftComponentIds.includes(componentId)) continue;
-    await lifecycle.transitionEvaluation(tx, {
-      schoolId: header.marksheet.schoolId,
-      marksheetId: header.marksheet.id,
-      componentId,
-      status: 'DRAFT',
-      actorId,
-      reason: redraftComponentIds.includes(componentId)
-        ? 'Re-drafted from spreadsheet import'
-        : null,
-    });
-  }
+  await lifecycle.transitionEvaluationsBatch(
+    tx,
+    [...incomingComponentIds]
+      .filter((componentId) => {
+        const status = statusByComponent.get(componentId) ?? 'DRAFT';
+        return status === 'REJECTED' || redraftComponentIds.includes(componentId);
+      })
+      .map((componentId) => ({
+        schoolId: header.marksheet.schoolId,
+        marksheetId: header.marksheet.id,
+        componentId,
+        status: 'DRAFT' as const,
+        actorId,
+        reason: redraftComponentIds.includes(componentId)
+          ? 'Re-drafted from spreadsheet import'
+          : null,
+      })),
+  );
   await lifecycle.syncMarksheetLifecycle(tx, header.marksheet.schoolId, header.marksheet.id, {
     version: sheet.version + 1,
     rejectedAt: null,
@@ -1963,16 +1983,18 @@ export async function updateEntries(
       auth.user.id,
     );
     const now = new Date();
-    for (const componentId of incomingIds) {
-      if (currentStatus.get(componentId) !== 'REJECTED') continue;
-      await lifecycle.transitionEvaluation(tx, {
-        schoolId: auth.user.schoolId,
-        marksheetId: id,
-        componentId,
-        status: 'DRAFT',
-        actorId: auth.user.id,
-      });
-    }
+    await lifecycle.transitionEvaluationsBatch(
+      tx,
+      [...incomingIds]
+        .filter((componentId) => currentStatus.get(componentId) === 'REJECTED')
+        .map((componentId) => ({
+          schoolId: auth.user.schoolId,
+          marksheetId: id,
+          componentId,
+          status: 'DRAFT' as const,
+          actorId: auth.user.id,
+        })),
+    );
     await lifecycle.syncMarksheetLifecycle(tx, auth.user.schoolId, id, {
       version: sheet.version + 1,
       rejectedAt: null,
@@ -2217,15 +2239,16 @@ export async function verifyMark(
       await promoteDrafts(tx, auth.user.schoolId, id, ownerId, auth.user.id, now, componentIdSet);
     }
     const finalStatus = input.complete === false ? 'APPROVED' : 'COMPLETED';
-    for (const row of targets) {
-      await lifecycle.transitionEvaluation(tx, {
+    await lifecycle.transitionEvaluationsBatch(
+      tx,
+      targets.map((row) => ({
         schoolId: auth.user.schoolId,
         marksheetId: id,
         componentId: row.assessmentComponentId,
         status: finalStatus,
         actorId: auth.user.id,
-      });
-    }
+      })),
+    );
     await lifecycle.syncMarksheetLifecycle(tx, auth.user.schoolId, id, {
       version: sheet.version + 1,
       verifiedAt: now,
@@ -2265,15 +2288,16 @@ export async function completeMark(
       throw invalidState('No approved evaluations are waiting to be completed.');
     }
     const now = new Date();
-    for (const row of targets) {
-      await lifecycle.transitionEvaluation(tx, {
+    await lifecycle.transitionEvaluationsBatch(
+      tx,
+      targets.map((row) => ({
         schoolId: auth.user.schoolId,
         marksheetId: id,
         componentId: row.assessmentComponentId,
-        status: 'COMPLETED',
+        status: 'COMPLETED' as const,
         actorId: auth.user.id,
-      });
-    }
+      })),
+    );
     await lifecycle.syncMarksheetLifecycle(tx, auth.user.schoolId, id, {
       version: sheet.version + 1,
       verifiedAt: now,
@@ -2324,16 +2348,17 @@ export async function rejectMark(
     for (const [ownerId, componentIds] of byOwner) {
       await clearSubmittedComponents(tx, auth.user.schoolId, id, ownerId, componentIds);
     }
-    for (const row of targets) {
-      await lifecycle.transitionEvaluation(tx, {
+    await lifecycle.transitionEvaluationsBatch(
+      tx,
+      targets.map((row) => ({
         schoolId: auth.user.schoolId,
         marksheetId: id,
         componentId: row.assessmentComponentId,
-        status: 'REJECTED',
+        status: 'REJECTED' as const,
         actorId: auth.user.id,
         reason: input.reason,
-      });
-    }
+      })),
+    );
     await lifecycle.syncMarksheetLifecycle(tx, auth.user.schoolId, id, {
       version: sheet.version + 1,
       rejectedAt: now,
@@ -2386,16 +2411,17 @@ export async function reopenMark(
       await seedDraftsFromAccepted(tx, header, auth.user.id, approvedIds);
     }
     const now = new Date();
-    for (const row of targets) {
-      await lifecycle.transitionEvaluation(tx, {
+    await lifecycle.transitionEvaluationsBatch(
+      tx,
+      targets.map((row) => ({
         schoolId: auth.user.schoolId,
         marksheetId: id,
         componentId: row.assessmentComponentId,
-        status: 'DRAFT',
+        status: 'DRAFT' as const,
         actorId: auth.user.id,
         reason: input.reason,
-      });
-    }
+      })),
+    );
     await lifecycle.syncMarksheetLifecycle(tx, auth.user.schoolId, id, {
       version: sheet.version + 1,
       reopenedAt: now,

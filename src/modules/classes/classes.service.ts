@@ -294,23 +294,37 @@ export async function saveClassSubjects(
         })),
       );
     }
-    for (const item of toUpdate) {
-      const existing = existingBySubject.get(item.subjectId)!;
-      await repo.updateClassSubject(tx, auth.school.id, existing.id, {
-        isOptional: item.isOptional,
-        countInAggregate: item.countInAggregate,
-        displayOrder: item.displayOrder,
+    if (toUpdate.length > 0) {
+      await repo.updateClassSubjectsBatch(
+        tx,
+        auth.school.id,
+        toUpdate.map((item) => {
+          const existing = existingBySubject.get(item.subjectId)!;
+          return {
+            id: existing.id,
+            isOptional: item.isOptional,
+            countInAggregate: item.countInAggregate,
+            displayOrder: item.displayOrder,
+          };
+        }),
+      );
+      const aggregateChanges = toUpdate.filter((item) => {
+        const existing = existingBySubject.get(item.subjectId)!;
+        return existing.countInAggregate !== item.countInAggregate;
       });
-      if (existing.countInAggregate !== item.countInAggregate) {
-        await repo.syncExamSubjectCountInAggregate(
-          tx,
-          auth.school.id,
-          existing.academicYearId,
-          existing.classId,
-          existing.subjectId,
-          item.countInAggregate,
-        );
-      }
+      await repo.syncExamSubjectCountInAggregateBatch(
+        tx,
+        auth.school.id,
+        aggregateChanges.map((item) => {
+          const existing = existingBySubject.get(item.subjectId)!;
+          return {
+            academicYearId: existing.academicYearId,
+            classId: existing.classId,
+            subjectId: existing.subjectId,
+            countInAggregate: item.countInAggregate,
+          };
+        }),
+      );
     }
     if (toRemove.length > 0) {
       const removedSubjectIds = toRemove.map((row) => row.subjectId);

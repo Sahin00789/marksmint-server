@@ -821,37 +821,20 @@ export async function deleteExamination(
 
   const before = await getExamination(auth, id);
   await db.transaction(async (tx) => {
-    const classConfigs = await tx
-      .select({ id: examClassConfigurations.id })
-      .from(examClassConfigurations)
+    const configs = await repo.listSubjectConfigs(schoolId, id);
+    await deleteSubjectConfigTrees(
+      tx,
+      schoolId,
+      configs.map((row) => row.config.id),
+    );
+    await tx
+      .delete(examClassConfigurations)
       .where(
         and(
           eq(examClassConfigurations.schoolId, schoolId),
           eq(examClassConfigurations.examinationId, id),
         ),
       );
-    for (const classConfig of classConfigs) {
-      const configs = await tx
-        .select({ id: examSubjectConfigurations.id })
-        .from(examSubjectConfigurations)
-        .where(
-          and(
-            eq(examSubjectConfigurations.schoolId, schoolId),
-            eq(examSubjectConfigurations.examClassConfigurationId, classConfig.id),
-          ),
-        );
-      for (const config of configs) {
-        await deleteSubjectConfigTree(tx, schoolId, config.id);
-      }
-      await tx
-        .delete(examClassConfigurations)
-        .where(
-          and(
-            eq(examClassConfigurations.schoolId, schoolId),
-            eq(examClassConfigurations.id, classConfig.id),
-          ),
-        );
-    }
     await tx
       .delete(examHallRooms)
       .where(and(eq(examHallRooms.schoolId, schoolId), eq(examHallRooms.examinationId, id)));
@@ -861,7 +844,6 @@ export async function deleteExamination(
     await tx
       .delete(examinations)
       .where(and(eq(examinations.schoolId, schoolId), eq(examinations.id, id)));
-
   });
 
   return { id };
@@ -1137,9 +1119,8 @@ export async function removeExamClass(
           eq(examSubjectConfigurations.examClassConfigurationId, classConfigId),
         ),
       );
-    for (const config of configs) {
-      await deleteSubjectConfigTree(tx, schoolId, config.id);
-    }
+    const configIds = configs.map((config) => config.id);
+    await deleteSubjectConfigTrees(tx, schoolId, configIds);
     await tx
       .delete(examClassConfigurations)
       .where(and(eq(examClassConfigurations.schoolId, schoolId), eq(examClassConfigurations.id, classConfigId)));
@@ -1621,18 +1602,26 @@ export async function updateEvaluationDeadlines(
           eq(assessmentComponents.examSubjectConfigurationId, configId),
         ),
       );
-    for (const component of components) {
-      const type = component.type as 'WRITTEN' | 'ORAL';
-      if (!deadlines.has(type)) continue;
-      await tx
-        .update(assessmentComponents)
-        .set({ marksEntryDeadline: parseDeadline(deadlines.get(type)) })
-        .where(
-          and(
-            eq(assessmentComponents.schoolId, schoolId),
-            eq(assessmentComponents.id, component.id),
-          ),
-        );
+    const updates = components
+      .filter((component) => deadlines.has(component.type as 'WRITTEN' | 'ORAL'))
+      .map((component) => ({
+        id: component.id,
+        deadline: parseDeadline(deadlines.get(component.type as 'WRITTEN' | 'ORAL')),
+      }));
+    if (updates.length > 0) {
+      const values = sql.join(
+        updates.map(
+          (update) =>
+            sql`(${update.id}::uuid, ${update.deadline?.toISOString() ?? null}::timestamptz)`,
+        ),
+        sql`, `,
+      );
+      await tx.execute(sql`
+        UPDATE assessment_components AS c
+        SET marks_entry_deadline = v.marks_entry_deadline
+        FROM (VALUES ${values}) AS v(id, marks_entry_deadline)
+        WHERE c.school_id = ${schoolId} AND c.id = v.id
+      `);
     }
   });
 

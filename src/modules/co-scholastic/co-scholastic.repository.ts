@@ -216,6 +216,26 @@ export async function updateClassActivity(
   return row ?? null;
 }
 
+export async function updateClassActivityDisplayOrders(
+  executor: DbExecutor,
+  schoolId: string,
+  updates: Array<{ id: string; displayOrder: number }>,
+): Promise<void> {
+  if (updates.length === 0) return;
+  const values = sql.join(
+    updates.map(
+      (update) => sql`(${update.id}::uuid, ${update.displayOrder}::int)`,
+    ),
+    sql`, `,
+  );
+  await executor.execute(sql`
+    UPDATE class_co_scholastic_activities AS a
+    SET display_order = v.display_order
+    FROM (VALUES ${values}) AS v(id, display_order)
+    WHERE a.school_id = ${schoolId} AND a.id = v.id
+  `);
+}
+
 export async function deleteClassActivity(
   executor: DbExecutor,
   schoolId: string,
