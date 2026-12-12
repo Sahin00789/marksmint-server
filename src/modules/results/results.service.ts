@@ -12,6 +12,7 @@ import {
   resultSnapshotClassSummaries,
   resultSnapshotSubjectStatistics,
   resultSnapshotVersions,
+  schoolSettings,
   type PublicDisclosure,
   type ResultPublication,
   type ResultSnapshotVersion,
@@ -413,6 +414,17 @@ async function loadExamData(
     }),
   );
 
+  // A subject with no eligible students has nothing to enter or publish, so it
+  // must not block result readiness/publication.
+  if (configIssues.length > 0) {
+    const filtered = configIssues.filter((issue) => {
+      const subject = subjects.find((item) => item.configId === issue.resourceId);
+      if (!subject) return true;
+      return (eligibility.get(subject.configId)?.size ?? 0) > 0;
+    });
+    configIssues.splice(0, configIssues.length, ...filtered);
+  }
+
   const markMap = new Map<
     string,
     Awaited<ReturnType<typeof repo.listMarksheetRows>>[number]
@@ -581,6 +593,11 @@ async function loadExamData(
   const blockingStatuses = new Set(['DRAFT', 'SUBMITTED', 'REJECTED']);
   const marksheetIssues: ExamData['marksheetIssues'] = sheets
     .filter((sheet) => {
+      // A subject with no eligible students has no marks to collect and must not
+      // block result publication/readiness.
+      const eligibleCount = eligibility.get(sheet.configId)?.size ?? 0;
+      if (eligibleCount === 0) return false;
+
       const evaluationStates = evaluationStatusesBySheet.get(sheet.id) ?? [];
       const hasUnapprovedEvaluation = evaluationStates.some(
         (status) => !isApprovedEvaluationStatus(status),
@@ -1801,6 +1818,20 @@ async function activatePreparedSnapshot(
     )
     .returning();
   if (!updatedPublication) throw new Error('Failed to update publication.');
+
+  // Publishing is an explicit decision to release a result. Open the
+  // school-level public portal gate in the same transaction, otherwise the
+  // snapshot exists but the public directory/lookup filters it out while the
+  // portal remains disabled. The setting can still be switched off later.
+  await tx
+    .update(schoolSettings)
+    .set({ publicResultsEnabled: true, updatedBy: actorId })
+    .where(
+      and(
+        eq(schoolSettings.schoolId, schoolId),
+        eq(schoolSettings.publicResultsEnabled, false),
+      ),
+    );
 
   if (sheetIds.length > 0) {
     await tx

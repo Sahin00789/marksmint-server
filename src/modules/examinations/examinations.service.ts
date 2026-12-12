@@ -904,6 +904,61 @@ async function deleteMarksForSheetIds(
     );
   const markIds = marks.map((mark) => mark.id);
   const draftMarkIds = draftMarks.map((mark) => mark.id);
+  const sheetIdList = sql.join(
+    sheetIds.map((id) => sql`${id}`),
+    sql`, `,
+  );
+
+  // Legacy marksheet lifecycle rows (revisions, correction requests and their
+  // evaluation entries) also reference marksheets with RESTRICT. Break the
+  // circular revision <-> correction-request links before the teardown.
+  await tx.execute(
+    sql`update marks_sheets set active_verified_revision_id = null
+        where school_id = ${schoolId} and id in (${sheetIdList})`,
+  );
+  // Revisions are immutable once submitted; lift that guard only for the
+  // reference-nulling below. DDL is transactional, so a rollback restores it.
+  await tx.execute(
+    sql`alter table marksheet_revisions disable trigger enforce_marksheet_revision_immutable_trigger`,
+  );
+  await tx.execute(
+    sql`update marksheet_revisions set based_on_revision_id = null
+        where school_id = ${schoolId}
+          and based_on_revision_id in (
+            select id from marksheet_revisions
+            where school_id = ${schoolId} and marksheet_id in (${sheetIdList})
+          )`,
+  );
+  await tx.execute(
+    sql`update marksheet_revisions set correction_request_id = null
+        where school_id = ${schoolId}
+          and correction_request_id in (
+            select id from mark_correction_requests
+            where school_id = ${schoolId} and marksheet_id in (${sheetIdList})
+          )`,
+  );
+  await tx.execute(
+    sql`alter table marksheet_revisions enable trigger enforce_marksheet_revision_immutable_trigger`,
+  );
+  // Non-draft evaluation entries reject deletes unless correction mode is on.
+  await tx.execute(sql`set local app.correction_mode = 'on'`);
+  await tx.execute(
+    sql`delete from evaluation_mark_entries
+        where school_id = ${schoolId}
+          and revision_id in (
+            select id from marksheet_revisions
+            where school_id = ${schoolId} and marksheet_id in (${sheetIdList})
+          )`,
+  );
+  await tx.execute(sql`set local app.correction_mode = 'off'`);
+  await tx.execute(
+    sql`delete from mark_correction_requests
+        where school_id = ${schoolId} and marksheet_id in (${sheetIdList})`,
+  );
+  await tx.execute(
+    sql`delete from marksheet_revisions
+        where school_id = ${schoolId} and marksheet_id in (${sheetIdList})`,
+  );
 
   // Children of marksheets must go before their parents; every FK is RESTRICT.
   await tx

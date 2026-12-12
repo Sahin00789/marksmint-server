@@ -2103,6 +2103,9 @@ export async function submitMark(
 
     await materializeRows(tx, header, auth.user.id);
     const draft = await readDraftSnapshot(tx, auth.user.schoolId, id, auth.user.id);
+    if (draft.rows.length === 0) {
+      throw invalidState('Cannot submit marks because there are no eligible students for this marksheet.');
+    }
     const now = new Date();
     const targets = new Set([targetComponentId]);
 

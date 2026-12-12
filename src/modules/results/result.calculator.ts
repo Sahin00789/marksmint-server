@@ -394,14 +394,22 @@ export function calculateExamResult(input: CalculationInput): CalculationResultO
     });
   }
 
+  const hasOnlyAbsentOrExempt =
+    resolvedSubjects.length > 0 &&
+    resolvedSubjects.every((item) => item.outcome === 'ABSENT' || item.outcome === 'EXEMPT');
+
   if (includedCount < policy.minimumIncludedSubjects || totalFullHundredths === 0) {
-    throw new CalculationError(
-      'INCOMPLETE',
-      `Included subjects (${includedCount}) is fewer than required minimum (${policy.minimumIncludedSubjects}).`,
-    );
+    // A fully absent/exempted student has no missing marks; don't block publish.
+    if (!hasOnlyAbsentOrExempt) {
+      throw new CalculationError(
+        'INCOMPLETE',
+        `Included subjects (${includedCount}) is fewer than required minimum (${policy.minimumIncludedSubjects}).`,
+      );
+    }
   }
 
-  const rawOverallPercentage = (totalObtainedHundredths / totalFullHundredths) * 100;
+  const rawOverallPercentage =
+    totalFullHundredths === 0 ? 0 : (totalObtainedHundredths / totalFullHundredths) * 100;
   const overallPercentage = roundScaled(rawOverallPercentage, rounding.mode, rounding.decimals);
 
   // 5. Overall Pass / Fail determination
