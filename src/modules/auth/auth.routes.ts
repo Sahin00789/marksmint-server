@@ -274,12 +274,13 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
   );
 
   // Bootstraps an in-memory session after a full page reload. The refresh
-  // cookie is SameSite=Strict and the Origin is checked, and no user/tenant
-  // data is returned until /auth/me is called with the issued access token.
+  // cookie is SameSite=Strict and the Origin is checked. The response includes
+  // the profile (user, school, active year, permissions) so the client can
+  // render the workspace without a second /auth/me round trip.
   r.post(
     '/auth/refresh/bootstrap',
     {
-      schema: { response: { 200: schemas.tokensResponseSchema } },
+      schema: { response: { 200: schemas.bootstrapResponseSchema } },
       config: { rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: ipKey } },
     },
     async (request, reply) => {
@@ -291,7 +292,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
           undefined,
           meta(request),
           deviceId,
-          { skipCsrf: true },
+          { skipCsrf: true, includeProfile: true },
         )
         .catch((error: unknown) => {
           clearSessionCookiesOnSessionError(reply, error);
@@ -303,6 +304,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
           accessToken: result.accessToken,
           expiresIn: result.expiresIn,
           csrfToken: result.csrfToken,
+          profile: result.profile,
         },
       });
     },

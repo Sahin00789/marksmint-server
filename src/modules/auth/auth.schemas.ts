@@ -245,6 +245,19 @@ export const meResponseSchema = z.object({
   }),
 });
 
+/**
+ * Bootstrap issues fresh tokens and, on cold loads, the profile too so the
+ * client does not need a second /auth/me request before rendering.
+ */
+export const bootstrapResponseSchema = z.object({
+  data: z.object({
+    accessToken: z.string(),
+    expiresIn: z.number().int().positive(),
+    csrfToken: z.string(),
+    profile: meResponseSchema.shape.data.optional(),
+  }),
+});
+
 export const authResponseSchema = z.object({
   data: z.object({
     accessToken: z.string(),

@@ -99,6 +99,55 @@ export interface IssuedSession {
   expiresIn: number;
   csrfToken: string;
   refreshToken: string;
+  /**
+   * Only present on the bootstrap refresh: lets a cold page load skip the
+   * follow-up /auth/me round trip.
+   */
+  profile?: ProfilePayload;
+}
+
+export interface ProfilePayload {
+  user: ReturnType<typeof userSummary>;
+  school: ReturnType<typeof schoolSummary>;
+  activeAcademicYear: {
+    id: string;
+    name: string;
+    startDate: string;
+    endDate: string;
+  } | null;
+  permissions: {
+    canManageSchool: boolean;
+    canPublishResults: boolean;
+    canManageTeachers: boolean;
+  };
+}
+
+function profilePayload(
+  full: {
+    user: Parameters<typeof userSummary>[0];
+    school: Parameters<typeof schoolSummary>[0];
+  },
+  activeYear: { id: string; name: string; startDate: string; endDate: string } | null,
+  role: 'SCHOOL_ADMIN' | 'TEACHER',
+): ProfilePayload {
+  const isAdmin = role === 'SCHOOL_ADMIN';
+  return {
+    user: userSummary(full.user),
+    school: schoolSummary(full.school),
+    activeAcademicYear: activeYear
+      ? {
+          id: activeYear.id,
+          name: activeYear.name,
+          startDate: activeYear.startDate,
+          endDate: activeYear.endDate,
+        }
+      : null,
+    permissions: {
+      canManageSchool: isAdmin,
+      canPublishResults: isAdmin,
+      canManageTeachers: isAdmin,
+    },
+  };
 }
 
 async function issueSession(
@@ -633,7 +682,7 @@ export async function refresh(
   // Only the dedicated bootstrap route may omit the in-memory CSRF header:
   // after a page reload the client has no CSRF token yet. That route still
   // requires the SameSite=Strict refresh cookie and a trusted Origin.
-  options: { skipCsrf?: boolean } = {},
+  options: { skipCsrf?: boolean; includeProfile?: boolean } = {},
 ) {
   if (!refreshToken) throw sessionRevoked('Your session has ended. Please sign in again.');
   const tokenHash = sha256Hex(refreshToken);
@@ -699,7 +748,10 @@ export async function refresh(
         meta,
       );
 
-
+      if (options.includeProfile) {
+        const activeYear = await repo.findActiveAcademicYear(session.schoolId);
+        issued.profile = profilePayload(found, activeYear, found.user.role);
+      }
 
       return issued;
     },
@@ -759,24 +811,7 @@ export async function me(auth: AuthContext) {
     repo.findActiveAcademicYear(auth.school.id),
     repo.findUserById(auth.user.id),
   ]);
-  const isAdmin = auth.user.role === 'SCHOOL_ADMIN';
-  return {
-    user: userSummary(full?.user ?? auth.user),
-    school: schoolSummary(full?.school ?? auth.school),
-    activeAcademicYear: activeYear
-      ? {
-          id: activeYear.id,
-          name: activeYear.name,
-          startDate: activeYear.startDate,
-          endDate: activeYear.endDate,
-        }
-      : null,
-    permissions: {
-      canManageSchool: isAdmin,
-      canPublishResults: isAdmin,
-      canManageTeachers: isAdmin,
-    },
-  };
+  return profilePayload(full ?? { user: auth.user, school: auth.school }, activeYear, auth.user.role);
 }
 
 interface PreparedProfileImage {
