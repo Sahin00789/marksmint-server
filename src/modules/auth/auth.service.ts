@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { env, primaryAppOrigin } from '../../config/env.js';
 import { db } from '../../db/db.js';
 import {
-  generateCsrfToken,
   generateOpaqueToken,
   generateOtpCode,
   hmacSha256Hex,
@@ -54,6 +53,7 @@ import {
   LOGIN_EMAIL_CHALLENGE_TTL_SECONDS,
   REFRESH_TOKEN_TTL_MS,
   REGISTRATION_EMAIL_CHALLENGE_TTL_SECONDS,
+  deriveCsrfToken,
   issueRegistrationTicket,
   readLoginEmailChallenge,
   readRegistrationEmailChallenge,
@@ -61,6 +61,7 @@ import {
   signAccessToken,
   signLoginEmailChallenge,
   signRegistrationEmailChallenge,
+  verifyCsrfToken,
 } from './auth.tokens.js';
 import type { AuthContext } from './auth.types.js';
 
@@ -108,32 +109,43 @@ async function issueSession(
     familyId?: string;
     rotatedFromId?: string | null;
     deviceId?: string;
+    /** Session row being refreshed; a new sign-in always gets a fresh id. */
+    sessionId?: string;
     /** Refresh rotates the existing row; a new sign-in replaces it entirely. */
     mode?: 'signin' | 'refresh';
   },
   meta: RequestMeta,
 ): Promise<IssuedSession> {
   const refresh = generateOpaqueToken();
-  const csrf = generateCsrfToken();
   const deviceId = params.deviceId ?? 'web';
   const now = new Date();
+
+  const mode = params.mode ?? 'signin';
+  const existing = await repo.findActiveSessionByDevice(executor, params.userId, deviceId, true);
+
+  // The CSRF token is a stable function of the session id. Refresh keeps the
+  // same row, so every tab keeps a token that stays valid across rotations.
+  const sessionId =
+    mode === 'refresh' ? (existing?.id ?? params.sessionId ?? randomUUID()) : randomUUID();
+  const csrfToken = deriveCsrfToken(sessionId);
+
   const rotation: repo.SessionRotation = {
     refreshTokenHash: refresh.hash,
-    csrfTokenHash: csrf.hash,
+    // Keep the hash on refresh so a token issued before the session adopted
+    // derived tokens still verifies; new sessions store the derived hash.
+    csrfTokenHash:
+      mode === 'refresh' && existing ? existing.csrfTokenHash : sha256Hex(csrfToken),
     expiresAt: new Date(now.getTime() + REFRESH_TOKEN_TTL_MS),
     ipHash: meta.ipHash,
     userAgent: meta.userAgent,
     lastUsedAt: now,
   };
 
-  const mode = params.mode ?? 'signin';
-  const existing = await repo.findActiveSessionByDevice(executor, params.userId, deviceId, true);
-
   // Refresh rotation keeps the row (and therefore the session id and any
   // in-flight access tokens) while replacing the refresh token hash.
   if (mode === 'refresh' && existing) {
     const session = await repo.rotateSessionInPlace(executor, existing.id, rotation);
-    return buildIssuedSession(params.userId, session, refresh.token, csrf.token);
+    return buildIssuedSession(params.userId, session, refresh.token, csrfToken);
   }
 
   // A new sign-in must retire the previous session for this device: revoking
@@ -145,6 +157,7 @@ async function issueSession(
   }
 
   const session = await repo.insertSession(executor, {
+    id: sessionId,
     schoolId: params.schoolId,
     userId: params.userId,
     familyId: mode === 'refresh' ? (params.familyId ?? randomUUID()) : randomUUID(),
@@ -154,7 +167,7 @@ async function issueSession(
     ...rotation,
   });
 
-  return buildIssuedSession(params.userId, session, refresh.token, csrf.token);
+  return buildIssuedSession(params.userId, session, refresh.token, csrfToken);
 }
 
 async function buildIssuedSession(
@@ -649,10 +662,7 @@ export async function refresh(
         return sessionRevoked('Your session has expired. Please sign in again.');
       }
 
-      if (
-        !options.skipCsrf &&
-        (!csrfToken || !safeEqualHex(sha256Hex(csrfToken), session.csrfTokenHash))
-      ) {
+      if (!options.skipCsrf && !verifyCsrfToken(session.id, session.csrfTokenHash, csrfToken)) {
         return csrfInvalid();
       }
 
@@ -683,6 +693,7 @@ export async function refresh(
           userId: session.userId,
           familyId: session.familyId,
           deviceId: session.deviceId,
+          sessionId: session.id,
           mode: 'refresh',
         },
         meta,
@@ -715,7 +726,7 @@ export async function logout(
     if (refreshToken) {
       const session = await repo.findSessionByRefreshHash(tx, sha256Hex(refreshToken), true);
       if (session && session.userId === auth.user.id) {
-        if (!csrfToken || !safeEqualHex(sha256Hex(csrfToken), session.csrfTokenHash)) {
+        if (!verifyCsrfToken(session.id, session.csrfTokenHash, csrfToken)) {
           throw csrfInvalid();
         }
         familyId = session.familyId;
@@ -725,7 +736,7 @@ export async function logout(
     if (!familyId) {
       const current = await repo.findUserSession(auth.user.id, auth.sessionId);
       if (current) {
-        if (!csrfToken || !safeEqualHex(sha256Hex(csrfToken), current.csrfTokenHash)) {
+        if (!verifyCsrfToken(current.id, current.csrfTokenHash, csrfToken)) {
           throw csrfInvalid();
         }
         familyId = current.familyId;

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CookieSerializeOptions } from '@fastify/cookie';
 import { SignJWT, jwtVerify, errors as joseErrors } from 'jose';
 import { env, isProduction } from '../../config/env.js';
+import { hmacSha256Hex, safeEqualHex, sha256Hex } from '../../shared/crypto.js';
 import { authRequired, sessionRevoked, validationError } from '../../shared/errors.js';
 import type { AccessTokenClaims } from './auth.types.js';
 
@@ -202,6 +203,33 @@ export async function verifyAccessToken(token: string): Promise<AccessTokenClaim
     }
     throw authRequired('The access token is invalid.');
   }
+}
+
+/**
+ * The CSRF token is derived from the session id instead of being regenerated
+ * on every refresh. Refresh rotation keeps the session row (and id) intact, so
+ * this gives the browser one stable token for the whole session: a reload, a
+ * second tab, or two concurrent refreshes can never invalidate a token that
+ * another tab still holds. The keyed digest still keeps the token secret from
+ * other origins (they cannot read it and cannot compute it without the key).
+ */
+export function deriveCsrfToken(sessionId: string): string {
+  return hmacSha256Hex(env.JWT_SECRET, `marksmint:csrf:${sessionId}`);
+}
+
+/**
+ * Accepts the session's current CSRF hash and, as a transition for sessions
+ * created before tokens were derived, the deterministic token for the session.
+ * Both belong to the same session, so allowing either does not weaken CSRF.
+ */
+export function verifyCsrfToken(
+  sessionId: string,
+  storedHash: string,
+  token: string | undefined,
+): boolean {
+  if (!token) return false;
+  const hash = sha256Hex(token);
+  return safeEqualHex(hash, storedHash) || safeEqualHex(hash, sha256Hex(deriveCsrfToken(sessionId)));
 }
 
 export function refreshCookieOptions(): CookieSerializeOptions {

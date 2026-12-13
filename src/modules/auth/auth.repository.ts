@@ -200,6 +200,7 @@ export async function findSessionByRefreshHash(
 }
 
 export interface NewSessionInput {
+  id: string;
   schoolId: string;
   userId: string;
   familyId: string;
