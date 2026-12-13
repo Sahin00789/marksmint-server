@@ -23,15 +23,19 @@ export async function findActivePublication(
   const conditions = [
     eq(resultPublications.schoolId, schoolId),
     eq(resultPublications.academicYearId, input.academicYearId),
-    eq(resultPublications.classId, input.classId),
     eq(resultPublications.publicationType, input.examinationId ? 'EXAM_CLASS' : 'OVERALL_CLASS'),
     eq(resultPublications.status, 'PUBLISHED'),
     eq(resultSnapshotVersions.status, 'ACTIVE'),
   ];
   if (input.examinationId) {
+    // An exam publication spans every class of the examination; class identity
+    // lives on the snapshot rows. Filtering the publication itself by class
+    // would miss exam-wide publications (where result_publications.class_id is
+    // null) and hide published results from the marksheet screen.
     conditions.push(eq(resultPublications.examinationId, input.examinationId));
   } else {
     conditions.push(sql`${resultPublications.examinationId} is null`);
+    conditions.push(eq(resultPublications.classId, input.classId));
   }
 
   const [row] = await db
@@ -53,7 +57,7 @@ export async function findActivePublication(
     )
     .innerJoin(
       classes,
-      and(eq(classes.schoolId, resultPublications.schoolId), eq(classes.id, resultPublications.classId)),
+      and(eq(classes.schoolId, schoolId), eq(classes.id, input.classId)),
     )
     .innerJoin(
       academicYears,
@@ -75,7 +79,11 @@ export async function findActivePublication(
   return row ?? null;
 }
 
-export async function listSnapshotRows(schoolId: string, snapshotVersionId: string) {
+export async function listSnapshotRows(
+  schoolId: string,
+  snapshotVersionId: string,
+  classId: string,
+) {
   return db
     .select()
     .from(publishedResultSnapshots)
@@ -83,6 +91,7 @@ export async function listSnapshotRows(schoolId: string, snapshotVersionId: stri
       and(
         eq(publishedResultSnapshots.schoolId, schoolId),
         eq(publishedResultSnapshots.snapshotVersionId, snapshotVersionId),
+        eq(publishedResultSnapshots.classId, classId),
       ),
     )
     .orderBy(

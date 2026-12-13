@@ -509,7 +509,13 @@ export async function listPublications(
   if (filters.academicYearId) conditions.push(eq(resultPublications.academicYearId, filters.academicYearId));
   if (filters.publicationType) conditions.push(eq(resultPublications.publicationType, filters.publicationType));
   if (filters.examinationId) conditions.push(eq(resultPublications.examinationId, filters.examinationId));
-  if (filters.classId) conditions.push(eq(resultPublications.classId, filters.classId));
+  // Only overall publications are scoped to a single class. Exam publications
+  // cover every class of the examination and keep their class identity on the
+  // snapshot rows, so filtering them by result_publications.class_id would hide
+  // them (that column is null for exam-wide publications).
+  if (filters.classId && filters.publicationType !== 'EXAM_CLASS') {
+    conditions.push(eq(resultPublications.classId, filters.classId));
+  }
   if (filters.status) conditions.push(eq(resultPublications.status, filters.status));
   if (filters.staleSource !== undefined) conditions.push(eq(resultPublications.staleSource, filters.staleSource));
   return executorOrDefault(executor)

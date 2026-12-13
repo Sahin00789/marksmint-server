@@ -22,6 +22,7 @@ function previewFromSnapshot(
   publication: Publication,
   rows: SnapshotRow[],
   examId: string,
+  classId: string,
 ) {
   const studentRows = rows.map((row) => {
     const subjects = (row.subjectResults as Array<Record<string, unknown>>).map((subject) => ({
@@ -79,7 +80,7 @@ function previewFromSnapshot(
 
   return {
     examId,
-    classId: publication.publication.classId,
+    classId,
     className: publication.className,
     policyVersion: publication.version.version,
     udiseCode: publication.udiseCode ?? null,
@@ -106,7 +107,11 @@ async function printableData(
   if (!publication) {
     return null;
   }
-  const rows = await repo.listSnapshotRows(auth.user.schoolId, publication.version.id);
+  const rows = await repo.listSnapshotRows(
+    auth.user.schoolId,
+    publication.version.id,
+    input.classId,
+  );
   return { publication, rows };
 }
 
@@ -127,7 +132,7 @@ export async function getExamPrintableSheets(
       summary: { students: 0, complete: 0, incomplete: 0 },
     };
   }
-  return previewFromSnapshot(data.publication, data.rows, input.examinationId);
+  return previewFromSnapshot(data.publication, data.rows, input.examinationId, input.classId);
 }
 
 export async function getOverallPrintableSheets(
@@ -146,5 +151,5 @@ export async function getOverallPrintableSheets(
       summary: { students: 0, complete: 0, incomplete: 0 },
     };
   }
-  return previewFromSnapshot(data.publication, data.rows, 'OVERALL');
+  return previewFromSnapshot(data.publication, data.rows, 'OVERALL', input.classId);
 }
