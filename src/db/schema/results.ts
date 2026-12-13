@@ -308,7 +308,10 @@ export const publishedResultSnapshots = pgTable(
     check('published_result_snapshots_roll_len', sql`char_length(${t.rollNumber}) between 1 and 20`),
     check(
       'published_result_snapshots_totals',
-      sql`${t.totalObtained} >= 0 and ${t.totalFull} > 0 and ${t.totalObtained} <= ${t.totalFull}`,
+      // A student who is absent (or exempt) in every subject has no aggregate
+      // denominator; the calculator stores 0/0 for that row rather than
+      // blocking the whole publication.
+      sql`${t.totalObtained} >= 0 and ${t.totalFull} >= 0 and ${t.totalObtained} <= ${t.totalFull}`,
     ),
     check(
       'published_result_snapshots_percentage_range',
