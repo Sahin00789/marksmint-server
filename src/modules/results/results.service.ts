@@ -252,6 +252,54 @@ function bandsForSubject(
     }));
 }
 
+/**
+ * Orders exam subjects the way they are shown on result sheets: compulsory
+ * subjects first, optional subjects last, then by creation order (the order the
+ * subject was configured for the exam). Subjects created in the same batch share
+ * a timestamp, so the earliest scheduled exam date breaks that tie. Name order is
+ * only a final tiebreaker so the output stays deterministic.
+ */
+function orderSubjectRows<
+  T extends {
+    config: { id: string; isOptional: boolean; createdAt: Date; displayOrder: number };
+    subjectName: string;
+  },
+>(
+  rows: T[],
+  components: Array<{ examSubjectConfigurationId: string; examDate: string | null }>,
+): T[] {
+  const earliestExamDate = new Map<string, string>();
+  for (const component of components) {
+    if (!component.examDate) continue;
+    const current = earliestExamDate.get(component.examSubjectConfigurationId);
+    if (!current || component.examDate < current) {
+      earliestExamDate.set(component.examSubjectConfigurationId, component.examDate);
+    }
+  }
+
+  return [...rows].sort((a, b) => {
+    if (a.config.isOptional !== b.config.isOptional) return a.config.isOptional ? 1 : -1;
+
+    const created = a.config.createdAt.getTime() - b.config.createdAt.getTime();
+    if (created !== 0) return created;
+
+    const aDate = earliestExamDate.get(a.config.id);
+    const bDate = earliestExamDate.get(b.config.id);
+    if (aDate && bDate) {
+      if (aDate !== bDate) return aDate < bDate ? -1 : 1;
+    } else if (aDate) {
+      return -1;
+    } else if (bDate) {
+      return 1;
+    }
+
+    if (a.config.displayOrder !== b.config.displayOrder) {
+      return a.config.displayOrder - b.config.displayOrder;
+    }
+    return a.subjectName.localeCompare(b.subjectName, undefined, { numeric: true });
+  });
+}
+
 function validateBands(bands: GradingBandInput[]): string | null {
   if (bands.length === 0) return 'The grading scheme has no bands.';
   const sorted = [...bands].sort((a, b) => a.minPercentage - b.minPercentage || a.sortOrder - b.sortOrder);
@@ -303,7 +351,8 @@ async function loadExamData(
 
   const configIds = subjectRows.map((row) => row.config.id);
   const components = await repo.listComponents(schoolId, configIds, executor);
-  const schemeIds = [...new Set(subjectRows.map((row) => row.config.gradingSchemeId))];
+  const orderedSubjectRows = orderSubjectRows(subjectRows, components);
+  const schemeIds = [...new Set(orderedSubjectRows.map((row) => row.config.gradingSchemeId))];
   const { schemes, bands } = await repo.listSchemes(schoolId, schemeIds, executor);
   const schemeMap = new Map(schemes.map((scheme) => [scheme.id, scheme]));
 
@@ -335,7 +384,7 @@ async function loadExamData(
     evaluationStatusesBySheet.set(row.marksheetId, list);
   }
 
-  const subjects: SubjectMeta[] = subjectRows.map((row) => {
+  const subjects: SubjectMeta[] = orderedSubjectRows.map((row) => {
     const scheme = schemeMap.get(row.config.gradingSchemeId);
     const subjectBands = bandsForSubject(bands, row.config.gradingSchemeId);
     const bandError = validateBands(subjectBands);
@@ -1107,10 +1156,11 @@ export async function getClassResultSheet(
     repo.listSchemes(schoolId, [...new Set(subjectRows.map((row) => row.config.gradingSchemeId))]),
     repo.listMarksheetsForClass(schoolId, scope.examinationId, scope.classId),
   ]);
+  const orderedSubjectRows = orderSubjectRows(subjectRows, components);
   const sheetsByConfig = new Map<string, typeof sheets>();
   for (const sheet of sheets) { const arr = sheetsByConfig.get(sheet.configId) ?? []; arr.push(sheet); sheetsByConfig.set(sheet.configId, arr); }
 
-  const subjects: SubjectMeta[] = subjectRows.map((row) => {
+  const subjects: SubjectMeta[] = orderedSubjectRows.map((row) => {
     const subjectComponents = components
       .filter((component) => component.examSubjectConfigurationId === row.config.id)
       .map((component) => ({
@@ -1481,6 +1531,13 @@ function assertPublishable(
   if (calculated !== data.totalStudents) {
     throw incompleteBlocked(data, page, pageSize, incompleteClassId);
   }
+  if (data.totalStudents === 0) {
+    throw new AppError(
+      'RESULT_INCOMPLETE',
+      409,
+      'No eligible students were found for this examination.',
+    );
+  }
 }
 
 function classSummaryValues(data: ExamData) {
@@ -1673,7 +1730,9 @@ async function writeExamSnapshotVersion(
   if (snapshotRows.length !== data.totalStudents) {
     throw new AppError('RESULT_INCOMPLETE', 409, 'The snapshot row count did not match the expected student count.');
   }
-  await tx.insert(publishedResultSnapshots).values(snapshotRows);
+  if (snapshotRows.length > 0) {
+    await tx.insert(publishedResultSnapshots).values(snapshotRows);
+  }
 
   await tx.insert(resultSnapshotClassSummaries).values(
     data.classes.map((entry) => {
@@ -1698,9 +1757,13 @@ async function writeExamSnapshotVersion(
     }),
   );
 
-  await tx.insert(resultSnapshotSubjectStatistics).values(
-    data.classes.flatMap((entry) =>
-      subjectStatisticsValues(entry.data).map((stat) => ({
+  const statisticsRows = data.classes.flatMap((entry) =>
+    subjectStatisticsValues(entry.data)
+      // A subject with no assessment components has no full marks. Readiness
+      // ignores it when no student is eligible, but it must not produce a
+      // statistics row because the table requires full_marks > 0.
+      .filter((stat) => stat.fullMarks > 0)
+      .map((stat) => ({
         schoolId,
         snapshotVersionId: insertedVersion.id,
         classId: entry.classId,
@@ -1720,8 +1783,10 @@ async function writeExamSnapshotVersion(
         averagePercentage: stat.averagePercentage === null ? null : numericString(stat.averagePercentage, 2),
         passPercentage: stat.passPercentage === null ? null : numericString(stat.passPercentage, 2),
       })),
-    ),
   );
+  if (statisticsRows.length > 0) {
+    await tx.insert(resultSnapshotSubjectStatistics).values(statisticsRows);
+  }
 
   const checksum = sha256Hex(
     JSON.stringify(
@@ -2406,57 +2471,155 @@ export async function getTabulation(
   auth: AuthContext,
   publicationId: string,
   versionId: string | undefined,
+  classId?: string,
 ) {
   requireAdminVerified(auth);
-  const { version } = await resolveVersion(auth.user.schoolId, publicationId, versionId);
-  const rows = await repo.listSnapshotRowsForExport(auth.user.schoolId, version.id);
-  const subjectMeta = new Map<string, { name: string; code: string | null }>();
+  const { publication, version } = await resolveVersion(auth.user.schoolId, publicationId, versionId);
+  const rows = await repo.listSnapshotRowsForExport(auth.user.schoolId, version.id, classId);
+
+  // Preserve class subject order: compulsory first, optional last, then exam
+  // schedule / creation order (same rule as the live class result sheet).
+  // Prefer live exam-subject config for the class; fall back to frozen config order.
+  const orderMeta = new Map<
+    string,
+    { isOptional: boolean; displayOrder: number; order: number; createdAt: number; examDate: string | null }
+  >();
+
+  const targetClassId = classId ?? (publication.publication.classId ?? undefined);
+  const examId = publication.publication.examinationId ?? undefined;
+  if (targetClassId && examId) {
+    const subjectRows = await repo.listActiveSubjectRows(auth.user.schoolId, examId, targetClassId);
+    const components = await repo.listComponents(auth.user.schoolId, subjectRows.map((row) => row.config.id));
+    const ordered = orderSubjectRows(subjectRows, components);
+    ordered.forEach((row, index) => {
+      const earliestExamDate = components
+        .filter((component) => component.examSubjectConfigurationId === row.config.id && component.examDate)
+        .map((component) => String(component.examDate))
+        .sort()[0] ?? null;
+      orderMeta.set(row.config.subjectId, {
+        isOptional: row.config.isOptional === true,
+        displayOrder: row.config.displayOrder,
+        order: index,
+        createdAt: row.config.createdAt.getTime(),
+        examDate: earliestExamDate,
+      });
+    });
+  }
+
+  const config = version.calculationConfig as Record<string, unknown> | null | undefined;
+  const configClasses = Array.isArray(config?.classes) ? (config!.classes as Array<Record<string, unknown>>) : [];
+  const scopedClasses = classId
+    ? configClasses.filter((entry) => String(entry.id ?? '') === classId)
+    : configClasses;
+  const configSubjects = (scopedClasses.length > 0 ? scopedClasses : configClasses).flatMap((entry) =>
+    Array.isArray(entry.subjects) ? (entry.subjects as Array<Record<string, unknown>>) : [],
+  );
+  let configOrder = 0;
+  for (const subject of configSubjects) {
+    const subjectId = String(subject.subjectId ?? '');
+    if (!subjectId || orderMeta.has(subjectId)) continue;
+    orderMeta.set(subjectId, {
+      isOptional: subject.isOptional === true,
+      displayOrder:
+        typeof subject.displayOrder === 'number' && Number.isFinite(subject.displayOrder)
+          ? subject.displayOrder
+          : Number.MAX_SAFE_INTEGER,
+      order: configOrder,
+      createdAt: Number.MAX_SAFE_INTEGER,
+      examDate: null,
+    });
+    configOrder += 1;
+  }
+
+  const subjectMeta = new Map<
+    string,
+    { name: string; code: string | null; isOptional: boolean; displayOrder: number; order: number; createdAt: number; examDate: string | null }
+  >();
   for (const row of rows) {
     for (const subject of row.snapshot.subjectResults as Array<Record<string, unknown>>) {
       const subjectId = String(subject.subjectId ?? '');
       if (!subjectId) continue;
       const existing = subjectMeta.get(subjectId);
+      const order = orderMeta.get(subjectId);
       subjectMeta.set(subjectId, {
         name: String(subject.name ?? ''),
         code:
           typeof subject.code === 'string' && subject.code.trim()
             ? subject.code.trim()
             : (existing?.code ?? null),
+        isOptional:
+          order?.isOptional ?? (subject.isOptional === true ? true : (existing?.isOptional ?? false)),
+        displayOrder:
+          order?.displayOrder ??
+          (typeof subject.displayOrder === 'number' && Number.isFinite(subject.displayOrder)
+            ? (subject.displayOrder as number)
+            : (existing?.displayOrder ?? Number.MAX_SAFE_INTEGER)),
+        order: order?.order ?? (existing?.order ?? Number.MAX_SAFE_INTEGER),
+        createdAt: order?.createdAt ?? (existing?.createdAt ?? Number.MAX_SAFE_INTEGER),
+        examDate: order?.examDate ?? existing?.examDate ?? null,
       });
     }
   }
   const subjects = [...subjectMeta.entries()]
-    .map(([id, meta]) => ({ id, name: meta.name, code: meta.code }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort(([, a], [, b]) => {
+      if (a.isOptional !== b.isOptional) return a.isOptional ? 1 : -1;
+      if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+      if (a.examDate && b.examDate && a.examDate !== b.examDate) return a.examDate < b.examDate ? -1 : 1;
+      if (a.examDate && !b.examDate) return -1;
+      if (!a.examDate && b.examDate) return 1;
+      if (a.order !== b.order) return a.order - b.order;
+      if (a.displayOrder !== b.displayOrder) return a.displayOrder - b.displayOrder;
+      return a.name.localeCompare(b.name, undefined, { numeric: true });
+    })
+    .map(([id, meta]) => ({
+      id,
+      name: meta.name,
+      code: meta.code,
+      isOptional: meta.isOptional,
+      displayOrder: meta.displayOrder,
+    }));
+  const tabulationRows = rows.map((row) => {
+    const bySubject: Record<string, unknown> = {};
+    for (const subject of row.snapshot.subjectResults as Array<Record<string, unknown>>) {
+      bySubject[String(subject.subjectId)] = {
+        obtained: subject.obtained,
+        grade: subject.grade,
+        outcome: subject.outcome,
+        includedInAggregate: subject.includedInAggregate,
+      };
+    }
+    return {
+      classId: row.snapshot.classId,
+      className: row.className,
+      studentId: row.snapshot.studentId,
+      studentName: row.snapshot.studentName,
+      rollNumber: row.snapshot.rollNumber,
+      subjects: bySubject,
+      totalObtained: row.snapshot.totalObtained,
+      totalFull: row.snapshot.totalFull,
+      percentage: row.snapshot.percentage,
+      grade: row.snapshot.grade,
+      resultStatus: row.snapshot.resultStatus,
+      rank: row.snapshot.rank,
+    };
+  });
+
+  tabulationRows.sort((a, b) => {
+    const rollCompare = String(a.rollNumber ?? '').localeCompare(String(b.rollNumber ?? ''), undefined, {
+      numeric: true,
+      sensitivity: 'base',
+    });
+    if (rollCompare !== 0) return rollCompare;
+    return String(a.studentName ?? '').localeCompare(String(b.studentName ?? ''), undefined, {
+      sensitivity: 'base',
+    });
+  });
+
   return {
     versionId: version.id,
     version: version.version,
     subjects,
-    rows: rows.map((row) => {
-      const bySubject: Record<string, unknown> = {};
-      for (const subject of row.snapshot.subjectResults as Array<Record<string, unknown>>) {
-        bySubject[String(subject.subjectId)] = {
-          obtained: subject.obtained,
-          grade: subject.grade,
-          outcome: subject.outcome,
-          includedInAggregate: subject.includedInAggregate,
-        };
-      }
-      return {
-        classId: row.snapshot.classId,
-        className: row.className,
-        studentId: row.snapshot.studentId,
-        studentName: row.snapshot.studentName,
-        rollNumber: row.snapshot.rollNumber,
-        subjects: bySubject,
-        totalObtained: row.snapshot.totalObtained,
-        totalFull: row.snapshot.totalFull,
-        percentage: row.snapshot.percentage,
-        grade: row.snapshot.grade,
-        resultStatus: row.snapshot.resultStatus,
-        rank: row.snapshot.rank,
-      };
-    }),
+    rows: tabulationRows,
   };
 }
 
