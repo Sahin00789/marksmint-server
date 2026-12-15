@@ -2533,7 +2533,17 @@ export async function getTabulation(
 
   const subjectMeta = new Map<
     string,
-    { name: string; code: string | null; isOptional: boolean; displayOrder: number; order: number; createdAt: number; examDate: string | null }
+    {
+      name: string;
+      code: string | null;
+      isOptional: boolean;
+      displayOrder: number;
+      order: number;
+      createdAt: number;
+      examDate: string | null;
+      fullMarks: number;
+      evaluationTypes: Array<{ type: string; label: string; fullMarks: number }>;
+    }
   >();
   for (const row of rows) {
     for (const subject of row.snapshot.subjectResults as Array<Record<string, unknown>>) {
@@ -2541,6 +2551,30 @@ export async function getTabulation(
       if (!subjectId) continue;
       const existing = subjectMeta.get(subjectId);
       const order = orderMeta.get(subjectId);
+      const fullMarksRaw = subject.fullMarks;
+      const fullMarks =
+        typeof fullMarksRaw === 'number' && Number.isFinite(fullMarksRaw)
+          ? fullMarksRaw
+          : typeof fullMarksRaw === 'string' && fullMarksRaw.trim() && Number.isFinite(Number(fullMarksRaw))
+            ? Number(fullMarksRaw)
+            : (existing?.fullMarks ?? 0);
+      const rawEvaluations = Array.isArray(subject.evaluations)
+        ? (subject.evaluations as Array<Record<string, unknown>>)
+        : [];
+      const evaluationTypes =
+        rawEvaluations.length > 0
+          ? rawEvaluations.map((evaluation) => {
+              const type = String(evaluation.type ?? 'OTHER').toUpperCase();
+              const marksRaw = evaluation.fullMarks;
+              const marks =
+                typeof marksRaw === 'number' && Number.isFinite(marksRaw)
+                  ? marksRaw
+                  : typeof marksRaw === 'string' && marksRaw.trim() && Number.isFinite(Number(marksRaw))
+                    ? Number(marksRaw)
+                    : 0;
+              return { type, label: EVALUATION_LABELS[type] ?? type, fullMarks: marks };
+            })
+          : (existing?.evaluationTypes ?? []);
       subjectMeta.set(subjectId, {
         name: String(subject.name ?? ''),
         code:
@@ -2557,6 +2591,8 @@ export async function getTabulation(
         order: order?.order ?? (existing?.order ?? Number.MAX_SAFE_INTEGER),
         createdAt: order?.createdAt ?? (existing?.createdAt ?? Number.MAX_SAFE_INTEGER),
         examDate: order?.examDate ?? existing?.examDate ?? null,
+        fullMarks,
+        evaluationTypes,
       });
     }
   }
@@ -2577,15 +2613,29 @@ export async function getTabulation(
       code: meta.code,
       isOptional: meta.isOptional,
       displayOrder: meta.displayOrder,
+      fullMarks: meta.fullMarks,
+      evaluationTypes: meta.evaluationTypes,
     }));
   const tabulationRows = rows.map((row) => {
     const bySubject: Record<string, unknown> = {};
     for (const subject of row.snapshot.subjectResults as Array<Record<string, unknown>>) {
+      const rawEvaluations = Array.isArray(subject.evaluations)
+        ? (subject.evaluations as Array<Record<string, unknown>>).map((evaluation) => ({
+            type: String(evaluation.type ?? 'OTHER').toUpperCase(),
+            fullMarks: numberValue(evaluation.fullMarks as number | string | null),
+            obtained:
+              evaluation.obtained === null || evaluation.obtained === undefined
+                ? null
+                : numberValue(evaluation.obtained as number | string),
+          }))
+        : [];
       bySubject[String(subject.subjectId)] = {
         obtained: subject.obtained,
         grade: subject.grade,
         outcome: subject.outcome,
         includedInAggregate: subject.includedInAggregate,
+        fullMarks: numberValue(subject.fullMarks as number | string | null),
+        evaluations: rawEvaluations,
       };
     }
     return {
