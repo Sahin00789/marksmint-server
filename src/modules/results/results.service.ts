@@ -2475,7 +2475,8 @@ export async function getTabulation(
 ) {
   requireAdminVerified(auth);
   const { publication, version } = await resolveVersion(auth.user.schoolId, publicationId, versionId);
-  const rows = await repo.listSnapshotRowsForExport(auth.user.schoolId, version.id, classId);
+  const allRows = await repo.listSnapshotRowsForExport(auth.user.schoolId, version.id);
+  const rows = classId ? allRows.filter((row) => row.snapshot.classId === classId) : allRows;
 
   // Preserve class subject order: compulsory first, optional last, then exam
   // schedule / creation order (same rule as the live class result sheet).
