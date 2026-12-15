@@ -2515,6 +2515,37 @@ export async function getTabulation(
   const configSubjects = (scopedClasses.length > 0 ? scopedClasses : configClasses).flatMap((entry) =>
     Array.isArray(entry.subjects) ? (entry.subjects as Array<Record<string, unknown>>) : [],
   );
+
+  // Frozen snapshots created before evaluation metadata was added still keep
+  // the component definitions here. Derive the evaluation types from them so
+  // older versions can render the same subject/evaluation columns.
+  const configEvaluationTypes = new Map<
+    string,
+    Array<{ type: string; label: string; fullMarks: number }>
+  >();
+  for (const subject of configSubjects) {
+    const subjectId = String(subject.subjectId ?? '');
+    if (!subjectId || !Array.isArray(subject.components)) continue;
+    const totals = new Map<string, number>();
+    for (const component of subject.components as Array<Record<string, unknown>>) {
+      const type = String(component.type ?? '').toUpperCase();
+      if (!type) continue;
+      const maxMarks = numberValue(component.maxMarks as number | string | null);
+      totals.set(type, (totals.get(type) ?? 0) + Math.round(maxMarks * 100));
+    }
+    if (totals.size === 0) continue;
+    configEvaluationTypes.set(
+      subjectId,
+      [...totals.entries()]
+        .sort(([a], [b]) => evaluationSortOrder(a) - evaluationSortOrder(b) || a.localeCompare(b))
+        .map(([type, hundredths]) => ({
+          type,
+          label: EVALUATION_LABELS[type] ?? type,
+          fullMarks: roundScaled(hundredths / 100, 'HALF_UP', 2),
+        })),
+    );
+  }
+
   let configOrder = 0;
   for (const subject of configSubjects) {
     const subjectId = String(subject.subjectId ?? '');
@@ -2562,20 +2593,35 @@ export async function getTabulation(
       const rawEvaluations = Array.isArray(subject.evaluations)
         ? (subject.evaluations as Array<Record<string, unknown>>)
         : [];
-      const evaluationTypes =
-        rawEvaluations.length > 0
-          ? rawEvaluations.map((evaluation) => {
-              const type = String(evaluation.type ?? 'OTHER').toUpperCase();
-              const marksRaw = evaluation.fullMarks;
-              const marks =
-                typeof marksRaw === 'number' && Number.isFinite(marksRaw)
-                  ? marksRaw
-                  : typeof marksRaw === 'string' && marksRaw.trim() && Number.isFinite(Number(marksRaw))
-                    ? Number(marksRaw)
-                    : 0;
-              return { type, label: EVALUATION_LABELS[type] ?? type, fullMarks: marks };
-            })
-          : (existing?.evaluationTypes ?? []);
+      const evaluationTypesByName = new Map<
+        string,
+        { type: string; label: string; fullMarks: number }
+      >();
+      for (const entry of existing?.evaluationTypes ?? []) {
+        evaluationTypesByName.set(entry.type, entry);
+      }
+      for (const evaluation of rawEvaluations) {
+        const type = String(evaluation.type ?? 'OTHER').toUpperCase();
+        if (!type) continue;
+        const marksRaw = evaluation.fullMarks;
+        const marks =
+          typeof marksRaw === 'number' && Number.isFinite(marksRaw)
+            ? marksRaw
+            : typeof marksRaw === 'string' && marksRaw.trim() && Number.isFinite(Number(marksRaw))
+              ? Number(marksRaw)
+              : 0;
+        if (!evaluationTypesByName.has(type)) {
+          evaluationTypesByName.set(type, { type, label: EVALUATION_LABELS[type] ?? type, fullMarks: marks });
+        }
+      }
+      if (evaluationTypesByName.size === 0) {
+        for (const entry of configEvaluationTypes.get(subjectId) ?? []) {
+          evaluationTypesByName.set(entry.type, entry);
+        }
+      }
+      const evaluationTypes = [...evaluationTypesByName.values()].sort(
+        (a, b) => evaluationSortOrder(a.type) - evaluationSortOrder(b.type) || a.type.localeCompare(b.type),
+      );
       subjectMeta.set(subjectId, {
         name: String(subject.name ?? ''),
         code:
@@ -2669,13 +2715,26 @@ export async function getTabulation(
   const usedSubjectIds = new Set<string>();
   for (const row of tabulationRows) {
     for (const [subjectId, mark] of Object.entries(row.subjects as Record<string, any>)) {
-      const m = mark as { obtained?: number | string | null; outcome?: string | null } | undefined;
+      const m = mark as
+        | {
+            obtained?: number | string | null;
+            outcome?: string | null;
+            evaluations?: Array<{ obtained?: number | string | null }>;
+          }
+        | undefined;
       if (!m) continue;
       if (m.obtained !== null && m.obtained !== undefined && m.outcome !== 'NOT_ENTERED') {
         usedSubjectIds.add(subjectId);
         continue;
       }
       if (m.outcome === 'ABSENT' || m.outcome === 'EXEMPT') usedSubjectIds.add(subjectId);
+      if (
+        (m.evaluations ?? []).some(
+          (evaluation) => evaluation.obtained !== null && evaluation.obtained !== undefined,
+        )
+      ) {
+        usedSubjectIds.add(subjectId);
+      }
     }
   }
   const filteredSubjects = subjects.filter((subject) => usedSubjectIds.has(subject.id));
