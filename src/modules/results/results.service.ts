@@ -2615,10 +2615,24 @@ export async function getTabulation(
     });
   });
 
+  const usedSubjectIds = new Set<string>();
+  for (const row of tabulationRows) {
+    for (const [subjectId, mark] of Object.entries(row.subjects as Record<string, any>)) {
+      const m = mark as { obtained?: number | string | null; outcome?: string | null } | undefined;
+      if (!m) continue;
+      if (m.obtained !== null && m.obtained !== undefined && m.outcome !== 'NOT_ENTERED') {
+        usedSubjectIds.add(subjectId);
+        continue;
+      }
+      if (m.outcome === 'ABSENT' || m.outcome === 'EXEMPT') usedSubjectIds.add(subjectId);
+    }
+  }
+  const filteredSubjects = subjects.filter((subject) => usedSubjectIds.has(subject.id));
+
   return {
     versionId: version.id,
     version: version.version,
-    subjects,
+    subjects: filteredSubjects.length > 0 ? filteredSubjects : subjects,
     rows: tabulationRows,
   };
 }
