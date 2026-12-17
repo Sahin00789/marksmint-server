@@ -245,13 +245,20 @@ async function requireHeader(auth: AuthContext, id: string) {
   return header;
 }
 
-async function materializeRows(tx: DbExecutor, header: Header, ownerUserId: string) {
-  await lifecycle.ensureEvaluationLifecycle(
-    tx,
-    header.marksheet.schoolId,
-    header.marksheet.id,
-    header.evaluations.map((component) => component.id),
-  );
+async function materializeRows(
+  tx: DbExecutor,
+  header: Header,
+  ownerUserId: string,
+  options: { ensureLifecycle?: boolean } = {},
+) {
+  if (options.ensureLifecycle !== false) {
+    await lifecycle.ensureEvaluationLifecycle(
+      tx,
+      header.marksheet.schoolId,
+      header.marksheet.id,
+      header.evaluations.map((component) => component.id),
+    );
+  }
   const rows = await examRepo.listEligibleStudents(
     header.marksheet.schoolId,
     header.academicYearId,
@@ -1212,16 +1219,11 @@ export async function applyMarksImport(
       expectedVersion,
     });
   }
-  await lifecycle.ensureEvaluationLifecycle(
+  const lifecycleRows = await lifecycle.ensureEvaluationLifecycle(
     tx,
     header.marksheet.schoolId,
     header.marksheet.id,
     header.evaluations.map((component) => component.id),
-  );
-  const lifecycleRows = await lifecycle.listEvaluationLifecycle(
-    tx,
-    header.marksheet.schoolId,
-    header.marksheet.id,
   );
   const statusByComponent = new Map(
     lifecycleRows.map((row) => [row.assessmentComponentId, lifecycle.asEvaluationStatus(row.status)]),
@@ -1264,7 +1266,7 @@ export async function applyMarksImport(
   if (redraftComponentIds.length > 0) {
     await seedDraftsFromAccepted(tx, header, actorId, redraftComponentIds);
   } else {
-    await materializeRows(tx, header, actorId);
+    await materializeRows(tx, header, actorId, { ensureLifecycle: false });
   }
 
   const markRows = await tx
@@ -1930,23 +1932,8 @@ export async function updateEntries(
   if (incomingIds.size === 0) {
     throw validationError('Select at least one evaluation to edit.');
   }
-  const lifecycleRows = await lifecycle.listEvaluationLifecycle(
-    db,
-    header.marksheet.schoolId,
-    header.marksheet.id,
-  );
-  const statusByComponent = new Map(
-    lifecycleRows.map((row) => [row.assessmentComponentId, lifecycle.asEvaluationStatus(row.status)]),
-  );
+  // Fast window check before taking locks. Status is checked authoritatively inside the tx.
   for (const componentId of incomingIds) {
-    const status = statusByComponent.get(componentId) ?? 'DRAFT';
-    if (status !== 'DRAFT' && status !== 'REJECTED') {
-      throw invalidState(
-        status === 'SUBMITTED'
-          ? 'This evaluation is awaiting approval and cannot be edited.'
-          : 'Approved marks must be re-drafted before they can be edited.',
-      );
-    }
     const window = entryWindowState(header, componentId);
     if (!window.allowed) {
       throw invalidState(window.reason ?? 'Marks entry is not allowed at this time.');
@@ -1968,10 +1955,14 @@ export async function updateEntries(
     for (const componentId of incomingIds) {
       const status = currentStatus.get(componentId) ?? 'DRAFT';
       if (status !== 'DRAFT' && status !== 'REJECTED') {
-        throw invalidState('This evaluation can no longer be edited.');
+        throw invalidState(
+          status === 'SUBMITTED'
+            ? 'This evaluation is awaiting approval and cannot be edited.'
+            : 'Approved marks must be re-drafted before they can be edited.',
+        );
       }
     }
-    await materializeRows(tx, header, auth.user.id);
+    await materializeRows(tx, header, auth.user.id, { ensureLifecycle: false });
     await applyEntries(
       tx,
       header,
@@ -2101,7 +2092,7 @@ export async function submitMark(
       );
     }
 
-    await materializeRows(tx, header, auth.user.id);
+    await materializeRows(tx, header, auth.user.id, { ensureLifecycle: false });
     const draft = await readDraftSnapshot(tx, auth.user.schoolId, id, auth.user.id);
     if (draft.rows.length === 0) {
       throw invalidState('Cannot submit marks because there are no eligible students for this marksheet.');

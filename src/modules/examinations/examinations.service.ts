@@ -403,6 +403,7 @@ function subjectConfigPayload(
     assignedTeacherId: row.config.assignedTeacherId,
     assignedTeacherName: row.teacherName,
     displayOrder: row.config.displayOrder,
+    createdAt: row.config.createdAt.toISOString(),
     status: row.config.status,
     evaluations: subjectEvaluationsPayload(components),
     schedule: scheduleFromEvaluations(components),

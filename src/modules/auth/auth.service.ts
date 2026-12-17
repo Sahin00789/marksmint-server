@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { env, primaryAppOrigin } from '../../config/env.js';
 import { db } from '../../db/db.js';
+import type { User } from '../../db/schema/index.js';
 import {
   generateOpaqueToken,
   generateOtpCode,
@@ -64,8 +65,27 @@ import {
   verifyCsrfToken,
 } from './auth.tokens.js';
 import type { AuthContext } from './auth.types.js';
+import { LOGIN_LOCKOUT_MINUTES, MAX_FAILED_LOGIN_ATTEMPTS } from './auth.limits.js';
 
 export type LoginRole = 'SCHOOL_ADMIN' | 'TEACHER';
+
+/** Shared lock check so every sign-in path behaves the same way. */
+function assertAccountNotLocked(user: Pick<User, 'status' | 'lockedUntil'>): void {
+  if (user.status === 'LOCKED' || (user.lockedUntil && !isExpired(user.lockedUntil))) {
+    throw accountLocked();
+  }
+}
+
+/** Returns true when this failure crossed the lockout threshold. */
+async function registerFailedLogin(userId: string): Promise<boolean> {
+  const { locked } = await repo.recordFailedLoginAttempt(
+    db,
+    userId,
+    MAX_FAILED_LOGIN_ATTEMPTS,
+    addMinutes(new Date(), LOGIN_LOCKOUT_MINUTES),
+  );
+  return locked;
+}
 
 /** Messages that tell the user exactly why their role cannot sign them in. */
 function unregisteredAccountMessage(role: LoginRole | undefined, via: 'GOOGLE' | 'EMAIL') {
@@ -516,9 +536,7 @@ export async function startLoginEmailOtp(
 
   const { user, school } = found;
 
-  if (user.status === 'LOCKED' || (user.lockedUntil && !isExpired(user.lockedUntil))) {
-    throw accountLocked();
-  }
+  assertAccountNotLocked(user);
 
   if (user.status !== 'ACTIVE' || school.status !== 'ACTIVE') {
     throw invalidCredentials('This account or school is not active. Please contact administrator.');
@@ -556,14 +574,6 @@ export async function verifyLoginEmailOtp(
   meta: RequestMeta,
 ) {
   const challenge = await readLoginEmailChallenge(input.challengeToken);
-  const expectedHash = hmacSha256Hex(env.JWT_SECRET, `${challenge.email}:${input.code.trim()}`);
-
-  if (!safeEqualHex(expectedHash, challenge.codeHash)) {
-    throw validationError('The 6-digit verification code is incorrect. Please check and try again.', [
-      { path: 'code', message: 'Incorrect verification code.' },
-    ]);
-  }
-
   const effectiveRole = input.role || challenge.role;
   const found = await repo.findUserByEmail(challenge.email);
   if (!found) {
@@ -571,9 +581,15 @@ export async function verifyLoginEmailOtp(
   }
 
   const { user, school } = found;
+  assertAccountNotLocked(user);
 
-  if (user.status === 'LOCKED' || (user.lockedUntil && !isExpired(user.lockedUntil))) {
-    throw accountLocked();
+  const expectedHash = hmacSha256Hex(env.JWT_SECRET, `${challenge.email}:${input.code.trim()}`);
+  if (!safeEqualHex(expectedHash, challenge.codeHash)) {
+    // A wrong code is a real sign-in failure: count it against this account.
+    if (await registerFailedLogin(user.id)) throw accountLocked();
+    throw validationError('The 6-digit verification code is incorrect. Please check and try again.', [
+      { path: 'code', message: 'Incorrect verification code.' },
+    ]);
   }
 
   if (user.status !== 'ACTIVE' || school.status !== 'ACTIVE') {
@@ -581,6 +597,7 @@ export async function verifyLoginEmailOtp(
   }
 
   if (effectiveRole && user.role !== effectiveRole) {
+    if (await registerFailedLogin(user.id)) throw accountLocked();
     throw invalidCredentials(roleMismatchMessage(user.role, 'sign in'));
   }
 
@@ -633,15 +650,15 @@ export async function loginWithGoogle(
 
   const { user, school } = found;
 
-  if (user.status === 'LOCKED' || (user.lockedUntil && !isExpired(user.lockedUntil))) {
-    throw accountLocked();
-  }
+  assertAccountNotLocked(user);
 
   if (user.status !== 'ACTIVE' || school.status !== 'ACTIVE') {
+    if (await registerFailedLogin(user.id)) throw accountLocked();
     throw invalidCredentials();
   }
 
   if (input.role && user.role !== input.role) {
+    if (await registerFailedLogin(user.id)) throw accountLocked();
     throw invalidCredentials(roleMismatchMessage(user.role, 'continue'));
   }
 

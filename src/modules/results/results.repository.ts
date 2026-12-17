@@ -207,7 +207,12 @@ export async function listActiveSubjectRows(
         eq(examSubjectConfigurations.status, 'ACTIVE'),
       ),
     )
-    .orderBy(asc(examSubjectConfigurations.displayOrder), asc(subjects.name));
+    .orderBy(
+      asc(examSubjectConfigurations.isOptional),
+      asc(examSubjectConfigurations.createdAt),
+      asc(examSubjectConfigurations.displayOrder),
+      asc(subjects.name),
+    );
 }
 
 export async function listComponents(
@@ -321,7 +326,12 @@ export async function listMarksheetsForClass(
         eq(examClassConfigurations.classId, classId),
       ),
     )
-    .orderBy(asc(subjects.name));
+    .orderBy(
+      asc(examSubjectConfigurations.isOptional),
+      asc(examSubjectConfigurations.createdAt),
+      asc(examSubjectConfigurations.displayOrder),
+      asc(subjects.name),
+    );
 }
 
 export async function listEligibleStudents(
@@ -637,8 +647,16 @@ export async function listSnapshotRows(
 export async function listSnapshotRowsForExport(
   schoolId: string,
   snapshotVersionId: string,
+  classId?: string,
   executor?: DbExecutor,
 ) {
+  const conditions: SQL[] = [
+    eq(publishedResultSnapshots.schoolId, schoolId),
+    eq(publishedResultSnapshots.snapshotVersionId, snapshotVersionId),
+  ];
+  // Exam publications span every class of the exam; callers that display one
+  // class must filter the frozen rows explicitly.
+  if (classId) conditions.push(eq(publishedResultSnapshots.classId, classId));
   return executorOrDefault(executor)
     .select({
       snapshot: publishedResultSnapshots,
@@ -652,12 +670,7 @@ export async function listSnapshotRowsForExport(
         eq(classes.id, publishedResultSnapshots.classId),
       ),
     )
-    .where(
-      and(
-        eq(publishedResultSnapshots.schoolId, schoolId),
-        eq(publishedResultSnapshots.snapshotVersionId, snapshotVersionId),
-      ),
-    )
+    .where(and(...conditions))
     .orderBy(...orderByRollNumber(publishedResultSnapshots.rollNumber));
 }
 

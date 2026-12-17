@@ -205,7 +205,9 @@ export const coScholasticRoutes: FastifyPluginAsync = async (app) => {
     '/classes/:id/co-scholastic-records',
     {
       preHandler: [app.authenticate, app.requireAdmin],
-      config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
+      config: {
+        failureLimit: { max: 20, windowSeconds: 60, scope: 'academic:co-scholastic-save' },
+      },
       schema: {
         params: schemas.classIdParamsSchema,
         body: schemas.saveStudentCoScholasticRecordsBodySchema,

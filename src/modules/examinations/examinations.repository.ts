@@ -389,6 +389,8 @@ export async function listSubjectConfigs(schoolId: string, examinationId: string
     )
     .orderBy(
       asc(classes.level),
+      asc(examSubjectConfigurations.isOptional),
+      asc(examSubjectConfigurations.createdAt),
       asc(examSubjectConfigurations.displayOrder),
       asc(subjects.name),
     );
@@ -443,6 +445,8 @@ export async function listSubjectConfigsForExams(schoolId: string, examinationId
     .orderBy(
       asc(examClassConfigurations.examinationId),
       asc(classes.level),
+      asc(examSubjectConfigurations.isOptional),
+      asc(examSubjectConfigurations.createdAt),
       asc(examSubjectConfigurations.displayOrder),
       asc(subjects.name),
     );
@@ -594,7 +598,13 @@ export async function listMarksheetsForExam(schoolId: string, examinationId: str
         eq(examClassConfigurations.examinationId, examinationId),
       ),
     )
-    .orderBy(asc(classes.level), asc(subjects.name));
+    .orderBy(
+      asc(classes.level),
+      asc(examSubjectConfigurations.isOptional),
+      asc(examSubjectConfigurations.createdAt),
+      asc(examSubjectConfigurations.displayOrder),
+      asc(subjects.name),
+    );
 }
 
 export async function listMarksheetsForExams(schoolId: string, examinationIds: string[]) {
@@ -641,6 +651,9 @@ export async function listMarksheetsForExams(schoolId: string, examinationIds: s
     .orderBy(
       asc(examClassConfigurations.examinationId),
       asc(classes.level),
+      asc(examSubjectConfigurations.isOptional),
+      asc(examSubjectConfigurations.createdAt),
+      asc(examSubjectConfigurations.displayOrder),
       asc(subjects.name),
     );
 }

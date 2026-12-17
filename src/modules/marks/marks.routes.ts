@@ -295,7 +295,9 @@ export const markRoutes: FastifyPluginAsync = async (app) => {
     {
       preHandler: [app.authenticate],
       bodyLimit: 12 * 1024 * 1024,
-      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+      config: {
+        failureLimit: { max: 10, windowSeconds: 60, scope: 'academic:marks-import' },
+      },
       schema: {
         params: idParamsSchema,
         body: schemas.marksImportBodySchema,

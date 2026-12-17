@@ -454,3 +454,33 @@ export async function recordSuccessfulLogin(
     .set({ lastLoginAt: new Date(), failedLoginAttempts: 0, lockedUntil: null })
     .where(eq(users.id, userId));
 }
+
+/**
+ * Atomic increment so parallel bad attempts cannot reset each other's count.
+ * An expired lock restarts the counter at 1 instead of re-locking immediately.
+ */
+export async function recordFailedLoginAttempt(
+  executor: DbExecutor,
+  userId: string,
+  maxAttempts: number,
+  lockUntil: Date,
+): Promise<{ attempts: number; locked: boolean }> {
+  const [updated] = await executor
+    .update(users)
+    .set({
+      failedLoginAttempts: sql`case when ${users.lockedUntil} is not null and ${users.lockedUntil} <= now() then 1 else ${users.failedLoginAttempts} + 1 end`,
+      updatedAt: new Date(),
+    })
+    .where(eq(users.id, userId))
+    .returning({ failedLoginAttempts: users.failedLoginAttempts });
+
+  const attempts = updated?.failedLoginAttempts ?? 0;
+  if (attempts >= maxAttempts) {
+    await executor
+      .update(users)
+      .set({ lockedUntil: lockUntil })
+      .where(eq(users.id, userId));
+    return { attempts, locked: true };
+  }
+  return { attempts, locked: false };
+}

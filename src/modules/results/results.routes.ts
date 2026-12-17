@@ -223,6 +223,7 @@ export const resultsPublicationRoutes: FastifyPluginAsync = async (app) => {
         authOf(request),
         request.params.id,
         request.query.versionId,
+        request.query.classId,
       );
       return reply.send({ success: true, data });
     },

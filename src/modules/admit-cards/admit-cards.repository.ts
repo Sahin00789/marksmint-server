@@ -199,6 +199,8 @@ export async function listSchedule(schoolId: string, examClassConfigurationId: s
       ),
     )
     .orderBy(
+      asc(examSubjectConfigurations.isOptional),
+      asc(examSubjectConfigurations.createdAt),
       asc(examSubjectConfigurations.displayOrder),
       asc(subjects.name),
       asc(assessmentComponents.displayOrder),

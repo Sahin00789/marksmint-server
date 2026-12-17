@@ -13,6 +13,21 @@ function fieldPath(instancePath: string | undefined): string | undefined {
   return instancePath.replace(/^\//, '').replace(/\//g, '.') || undefined;
 }
 
+/**
+ * Drizzle wraps driver errors in `DrizzleQueryError`, so the PostgreSQL
+ * SQLSTATE lives on `error.cause` rather than the surfaced error. Walk the
+ * cause chain to find it without mistaking an application error code for one.
+ */
+function postgresErrorCode(error: unknown): string | undefined {
+  let current: unknown = error;
+  for (let depth = 0; current !== undefined && current !== null && depth < 5; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
 export function registerErrorHandler(app: FastifyInstance): void {
   app.setNotFoundHandler((request, reply) => {
     reply.code(404).send({
@@ -50,8 +65,9 @@ export function registerErrorHandler(app: FastifyInstance): void {
       return;
     }
 
-    // Unique / exclusion violations surfaced from PostgreSQL.
-    const pgCode = (error as { code?: string }).code;
+    // Unique / exclusion / check violations surfaced from PostgreSQL. Drizzle
+    // wraps the driver error, so inspect the cause chain for the SQLSTATE.
+    const pgCode = postgresErrorCode(error);
     if (pgCode === '23505') {
       reply.code(409).send({
         error: {

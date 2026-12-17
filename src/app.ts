@@ -12,6 +12,7 @@ import { appOrigins, env, isDevelopment, isTest } from './config/env.js';
 import { hashIp } from './shared/crypto.js';
 import { closeRedis, connectRedis } from './shared/redis.js';
 import { authenticate, requireAdmin, requireVerifiedEmail } from './plugins/auth.js';
+import { registerFailureLimit } from './plugins/failure-limit.js';
 import { registerErrorHandler } from './plugins/error-handler.js';
 import { academicYearRoutes } from './modules/academic-years/academic-years.routes.js';
 import { assignmentRoutes } from './modules/assignments/assignments.routes.js';
@@ -197,13 +198,16 @@ export async function buildApp(): Promise<FastifyInstance> {
     contentSecurityPolicy: false,
     crossOriginResourcePolicy: { policy: 'same-site' },
   });
+  // Failure-based limiter first: only repeated bad requests (4xx) count.
+  // Called directly (not register) so the root hooks apply to every module.
+  registerFailureLimit(app);
   await app.register(rateLimit, {
     global: false,
     hook: 'preHandler',
-    errorResponseBuilder: (request) => ({
+    errorResponseBuilder: (request, context) => ({
       error: {
         code: 'RATE_LIMITED',
-        message: 'Too many requests. Please slow down.',
+        message: `Too many requests. Please try again in ${context.after}.`,
         requestId: request.id,
       },
     }),

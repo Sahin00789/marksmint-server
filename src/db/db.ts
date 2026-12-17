@@ -9,9 +9,10 @@ import * as schema from './schema/index.js';
  * statement surprises across pooled connections.
  */
 export const sqlClient = postgres(env.DATABASE_URL, {
-  max: env.NODE_ENV === 'test' ? 4 : 10,
-  idle_timeout: 20,
-  connect_timeout: 10,
+  max: env.NODE_ENV === 'test' ? 4 : env.DB_POOL_MAX,
+  idle_timeout: env.DB_IDLE_TIMEOUT_SECONDS,
+  connect_timeout: env.DB_CONNECT_TIMEOUT_SECONDS,
+  max_lifetime: env.DB_MAX_LIFETIME_SECONDS,
   prepare: false,
   onnotice: () => {
     /* notices are noise; errors are handled by callers */

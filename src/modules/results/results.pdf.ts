@@ -102,7 +102,6 @@ const BORDER = '0.82 0.86 0.92';
 const BRANCH_CHIP = '0.93 0.94 1';
 const BRANCH_INK = '0.19 0.18 0.49';
 const MUTED = '0.42 0.48 0.55';
-const SUCCESS = '0.06 0.45 0.27';
 const DANGER = '0.7 0.15 0.15';
 const AMBER = '0.706 0.333 0.035';
 const AMBER_DARK = '0.573 0.251 0.055';
@@ -251,7 +250,8 @@ function statusLabel(outcome: string | null | undefined): string {
   const value = ascii(outcome).toUpperCase();
   if (value === 'ABSENT') return 'ABSENT';
   if (value === 'EXEMPT' || value === 'EXEMPTED') return 'EXEMPT';
-  return 'PRESENT';
+  // Present is the default; only flag exceptions (absent/exempt) in public results.
+  return '';
 }
 
 const EVALUATION_ORDER: Record<string, number> = {
@@ -532,7 +532,7 @@ export function buildResultPdf(data: ResultPdfInput): Buffer {
         8.2,
         outcome,
         'F2',
-        outcome === 'PRESENT' ? SUCCESS : DANGER,
+        outcome ? DANGER : NAVY,
       );
       rule(stream, MARGIN, y - subjectRowHeight, PAGE_WIDTH - MARGIN, y - subjectRowHeight, '0.91 0.93 0.96', 0.4);
       y -= subjectRowHeight;

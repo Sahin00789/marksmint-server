@@ -42,6 +42,11 @@ const envSchema = z.object({
     .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
     .default('info'),
   TRUST_PROXY: booleanString('false'),
+  // Database pool tuning. Increase DB_POOL_MAX for higher write concurrency.
+  DB_POOL_MAX: z.coerce.number().int().positive().max(100).default(20),
+  DB_IDLE_TIMEOUT_SECONDS: z.coerce.number().int().nonnegative().default(20),
+  DB_CONNECT_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(10),
+  DB_MAX_LIFETIME_SECONDS: z.coerce.number().int().nonnegative().default(60 * 30),
   /** "console" logs messages in development; "smtp" delivers through the configured relay. */
   MAIL_DRIVER: z.enum(['console', 'none', 'smtp']).default('console'),
   SMTP_HOST: z.string().min(1).optional(),

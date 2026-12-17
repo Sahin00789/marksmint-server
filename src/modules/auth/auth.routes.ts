@@ -46,6 +46,15 @@ const emailKey = (request: FastifyRequest) => {
   return typeof body?.email === 'string' ? body.email.toLowerCase() : request.ip;
 };
 
+/** Failed sign-in/verification attempts are throttled per IP; account-level
+ * lockout is enforced in the auth service after repeated bad credentials. */
+const loginFailureLimit = (scope: string) => ({
+  max: 5,
+  windowSeconds: 15 * 60,
+  scope,
+  keyGenerator: ipKey,
+});
+
 export const authRoutes: FastifyPluginAsync = async (app) => {
   const r = app.withTypeProvider<ZodTypeProvider>();
 
@@ -86,7 +95,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
         body: schemas.registrationEmailVerifyBodySchema,
         response: { 200: schemas.registrationEmailVerifyResponseSchema },
       },
-      config: { rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: ipKey } },
+      config: { failureLimit: loginFailureLimit('auth:registration-email-verify') },
     },
     async (request, reply) => {
       const result = await service.verifyRegistrationEmailCode(
@@ -102,7 +111,6 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     '/auth/google/nonce',
     {
       schema: { response: { 200: schemas.googleNonceResponseSchema } },
-      config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } },
     },
     async (request, reply) => {
       const { token: nonce } = generateOpaqueToken();
@@ -119,7 +127,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
         body: schemas.registrationGoogleBodySchema,
         response: { 200: schemas.registrationGoogleResponseSchema },
       },
-      config: { rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: ipKey } },
+      config: { failureLimit: loginFailureLimit('auth:registration-google') },
     },
     async (request, reply) => {
       const result = await service
@@ -161,7 +169,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     '/auth/register-school',
     {
       schema: { body: schemas.registerSchoolBodySchema, response: { 201: schemas.authResponseSchema } },
-      config: { rateLimit: { max: 3, timeWindow: '1 hour', keyGenerator: ipKey } },
+      config: { failureLimit: { max: 10, windowSeconds: 15 * 60, scope: 'auth:register-school', keyGenerator: ipKey } },
     },
     async (request, reply) => {
       const result = await service.registerSchool(
@@ -197,7 +205,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
         body: schemas.loginEmailVerifyBodySchema,
         response: { 200: schemas.authResponseSchema },
       },
-      config: { rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: ipKey } },
+      config: { failureLimit: loginFailureLimit('auth:login-email-verify') },
     },
     async (request, reply) => {
       const deviceId =
@@ -219,7 +227,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
         body: schemas.loginGoogleBodySchema,
         response: { 200: schemas.authResponseSchema },
       },
-      config: { rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: ipKey } },
+      config: { failureLimit: loginFailureLimit('auth:login-google') },
     },
     async (request, reply) => {
       const deviceId =
@@ -246,7 +254,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     '/auth/refresh',
     {
       schema: { response: { 200: schemas.tokensResponseSchema } },
-      config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } },
+      config: { failureLimit: { max: 20, windowSeconds: 5 * 60, scope: 'auth:refresh', keyGenerator: ipKey } },
     },
     async (request, reply) => {
       assertTrustedOrigin(request);
@@ -281,7 +289,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     '/auth/refresh/bootstrap',
     {
       schema: { response: { 200: schemas.bootstrapResponseSchema } },
-      config: { rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: ipKey } },
+      config: { failureLimit: { max: 20, windowSeconds: 5 * 60, scope: 'auth:bootstrap', keyGenerator: ipKey } },
     },
     async (request, reply) => {
       assertTrustedOrigin(request);
@@ -314,7 +322,6 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     '/auth/logout',
     {
       preHandler: [app.authenticate],
-      config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } },
     },
     async (request, reply) => {
       assertTrustedOrigin(request);
@@ -365,7 +372,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
         body: schemas.verifyEmailBodySchema,
         response: { 200: schemas.verifyEmailResponseSchema },
       },
-      config: { rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: ipKey } },
+      config: { failureLimit: loginFailureLimit('auth:verify-email') },
     },
     async (request, reply) => {
       const result = await service.verifyEmail(request.body.token, meta(request));
@@ -402,7 +409,6 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     {
       preHandler: [app.authenticate],
       schema: { params: schemas.sessionParamsSchema },
-      config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: ipKey } },
     },
     async (request, reply) => {
       const auth = authOf(request);
@@ -419,7 +425,6 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     {
       preHandler: [app.authenticate],
       schema: { body: schemas.revokeSessionsBodySchema },
-      config: { rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: ipKey } },
     },
     async (request, reply) => {
       const auth = authOf(request);

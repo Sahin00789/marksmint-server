@@ -257,7 +257,9 @@ export const studentRoutes: FastifyPluginAsync = async (app) => {
     {
       preHandler: [app.authenticate, app.requireAdmin],
       bodyLimit: 12 * 1024 * 1024,
-      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+      config: {
+        failureLimit: { max: 10, windowSeconds: 60, scope: 'academic:student-import' },
+      },
       schema: {
         body: schemas.studentImportBodySchema,
         response: { 200: schemas.studentImportResponseSchema },

@@ -124,9 +124,15 @@ export const meritListQuerySchema = z.object({
   filter: z.string().trim().max(60).optional(),
 });
 
-export const tabulationQuerySchema = z.object({
-  versionId: uuidSchema.optional(),
-});
+export const tabulationQuerySchema = z
+  .object({
+    versionId: uuidSchema.optional(),
+    // Exam publications are exam-wide; the notice board still displays one
+    // class at a time, so the snapshot rows (and their subject columns) must be
+    // narrowed to the requested class.
+    classId: uuidSchema.optional(),
+  })
+  .strict();
 
 /** Live, class-wide result sheet for the teacher dashboard (all class subjects). */
 export const classResultSheetQuerySchema = z
