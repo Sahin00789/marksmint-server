@@ -2273,9 +2273,9 @@ async function syncOverallSnapshotsForExamPublish(
       const band = overallBands.length > 0 ? bandForPercentage(overallBands, percentage) : null;
       const grade = band?.grade ?? gradeForPercentage(overallBands, percentage);
       const gradePoint = band?.gradePoint ?? null;
-      const resultStatus: 'PASS' | 'FAIL' = agg.anyFail || (band ? !band.isPass : percentage < EXAM_RESULT_RULES.subjectPass.minPercentage)
-        ? 'FAIL'
-        : 'PASS';
+      const minOverallPct = EXAM_RESULT_RULES.overallPass.aggregatePercentage ?? EXAM_RESULT_RULES.subjectPass.minPercentage;
+      const resultStatus: 'PASS' | 'FAIL' =
+        agg.anyFail || percentage < minOverallPct ? 'FAIL' : 'PASS';
 
       const subjectResults = [...agg.subjectMap.values()]
         .filter((s) => s.included)
