@@ -3614,6 +3614,7 @@ async function loadPublicOptions(schoolId: string) {
   >();
 
   for (const row of rows) {
+    if (row.publication.publicationType !== 'EXAM_CLASS') continue;
     academicYears.set(row.publication.academicYearId, row.academicYearName);
     const classEntry = {
       classId: row.classId,
@@ -3621,33 +3622,19 @@ async function loadPublicOptions(schoolId: string) {
       publishedAt: row.publication.lastPublishedAt,
       requiresPin: row.publication.accessPinHash !== null,
     };
-    if (row.publication.publicationType === 'EXAM_CLASS') {
-      const key = `${row.publication.academicYearId}:${row.publication.examinationId}`;
-      let group = examResults.get(key);
-      if (!group) {
-        group = {
-          examinationId: row.publication.examinationId,
-          examinationName: row.examinationName,
-          academicYearId: row.publication.academicYearId,
-          academicYearName: row.academicYearName,
-          classes: [],
-        };
-        examResults.set(key, group);
-      }
-      group.classes.push(classEntry);
-    } else {
-      const key = row.publication.academicYearId;
-      let group = overallResults.get(key);
-      if (!group) {
-        group = {
-          academicYearId: row.publication.academicYearId,
-          academicYearName: row.academicYearName,
-          classes: [],
-        };
-        overallResults.set(key, group);
-      }
-      group.classes.push(classEntry);
+    const key = `${row.publication.academicYearId}:${row.publication.examinationId}`;
+    let group = examResults.get(key);
+    if (!group) {
+      group = {
+        examinationId: row.publication.examinationId,
+        examinationName: row.examinationName,
+        academicYearId: row.publication.academicYearId,
+        academicYearName: row.academicYearName,
+        classes: [],
+      };
+      examResults.set(key, group);
     }
+    group.classes.push(classEntry);
   }
 
   return {
@@ -3674,6 +3661,9 @@ export async function publicLookup(
   },
   meta: RequestMeta,
 ) {
+  if (input.resultType === 'OVERALL') {
+    throw notFound('Overall results are not available via public lookup.');
+  }
   const publicationRow = await repo.findPublicPublication(input.schoolId, {
     academicYearId: input.academicYearId,
     classId: input.classId,
