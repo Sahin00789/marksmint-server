@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { db, type DbExecutor } from '../../db/db.js';
 import {
+  classes,
   examClassConfigurations,
   examSubjectConfigurations,
   examinations,
@@ -2145,7 +2146,34 @@ async function syncOverallSnapshotsForExamPublish(
     }
 
     const sources = await listOverallExamSources(tx, args.schoolId, args.academicYearId, classEntry.classId);
-    if (sources.length === 0) continue;
+    if (sources.length === 0) {
+      if (publication.currentSnapshotVersionId) {
+        await tx
+          .update(resultSnapshotVersions)
+          .set({ status: 'RETIRED', retiredAt: args.now })
+          .where(
+            and(
+              eq(resultSnapshotVersions.schoolId, args.schoolId),
+              eq(resultSnapshotVersions.id, publication.currentSnapshotVersionId),
+              eq(resultSnapshotVersions.status, 'ACTIVE'),
+            ),
+          );
+      }
+      await tx
+        .update(resultPublications)
+        .set({
+          status: 'UNPUBLISHED',
+          currentSnapshotVersionId: null,
+          currentVersion: publication.currentVersion,
+          staleSource: false,
+          staleDetectedAt: null,
+          staleReason: null,
+          lastUnpublishedAt: args.now,
+          lastUnpublishedBy: args.actorId,
+        })
+        .where(and(eq(resultPublications.schoolId, args.schoolId), eq(resultPublications.id, publication.id)));
+      continue;
+    }
 
     const sourceRows = await Promise.all(
       sources.map(async (source) => {
@@ -2727,6 +2755,7 @@ export async function unpublish(
 
     // Unpublishing unlocks the exam and returns its marksheets to the verified
     // state so marks can be corrected before the next publication.
+    let affectedClasses: Array<{ classId: string; className: string }> = [];
     if (publication.examinationId) {
       await tx
         .update(examinations)
@@ -2756,6 +2785,22 @@ export async function unpublish(
             eq(examClassConfigurations.examinationId, publication.examinationId),
           ),
         );
+      affectedClasses = await tx
+        .select({ classId: examClassConfigurations.classId, className: classes.name })
+        .from(examClassConfigurations)
+        .innerJoin(
+          classes,
+          and(
+            eq(classes.schoolId, examClassConfigurations.schoolId),
+            eq(classes.id, examClassConfigurations.classId),
+          ),
+        )
+        .where(
+          and(
+            eq(examClassConfigurations.schoolId, schoolId),
+            eq(examClassConfigurations.examinationId, publication.examinationId),
+          ),
+        );
       if (configIds.length > 0) {
         await tx
           .update(marksSheets)
@@ -2770,8 +2815,6 @@ export async function unpublish(
       }
     }
 
-
-
     return {
       publication: {
         id: updated!.id,
@@ -2782,10 +2825,56 @@ export async function unpublish(
       },
       revokedDownloadTokens: revoked.length,
       dependentOverallPublicationsMarkedStale: [],
+      _internal: {
+        academicYearId: publication.academicYearId,
+        examinationId: publication.examinationId,
+        affectedClasses,
+      },
     };
   });
+
+  // Rewrite overall snapshots after exam unpublish so annual results reflect
+  // the remaining published exams (no stale overall left behind).
+  if (result._internal?.examinationId && result._internal.affectedClasses.length > 0) {
+    try {
+      const defaultScheme = await repo.findDefaultGradingScheme(schoolId);
+      const overallBands = defaultScheme?.bands?.length
+        ? bandsForSubject(defaultScheme.bands, defaultScheme.scheme.id)
+        : [];
+      await db.transaction(async (tx) => {
+        await syncOverallSnapshotsForExamPublish(tx, {
+          schoolId,
+          academicYearId: result._internal.academicYearId,
+          examId: result._internal.examinationId!,
+          examName: '',
+          actorId: auth.user.id,
+          now: new Date(),
+          classes: result._internal.affectedClasses.map((c) => ({
+            classId: c.classId,
+            className: c.className,
+            data: {
+              overallBands,
+              gradingSnapshot: {
+                overallSchemeId: defaultScheme?.scheme.id ?? null,
+                overallBands,
+                bySubject: [],
+              },
+            } as any,
+          })) as any,
+        });
+      });
+    } catch (error) {
+      console.error('Failed to sync overall snapshot after exam unpublish', {
+        schoolId,
+        publicationId,
+        error,
+      });
+    }
+  }
+
   await invalidatePublicResultsCache();
-  return result;
+  const { _internal, ...response } = result as any;
+  return response;
 }
 
 export async function republish(
