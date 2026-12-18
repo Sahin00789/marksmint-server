@@ -11,6 +11,7 @@ import {
   resultPublications,
   resultSnapshotClassSummaries,
   resultSnapshotSubjectStatistics,
+  resultSnapshotSources,
   resultSnapshotVersions,
   schoolSettings,
   type PublicDisclosure,
@@ -2010,6 +2011,516 @@ function validateAccessPin(pin: string | null | undefined): void {
   }
 }
 
+type OverallExamSource = {
+  publicationId: string;
+  snapshotVersionId: string;
+  version: number;
+  checksum: string;
+  examinationId: string;
+  examinationName: string;
+};
+
+async function listOverallExamSources(
+  tx: DbExecutor,
+  schoolId: string,
+  academicYearId: string,
+  classId: string,
+): Promise<OverallExamSource[]> {
+  const pubs = await tx
+    .select({
+      publicationId: resultPublications.id,
+      snapshotVersionId: resultPublications.currentSnapshotVersionId,
+      currentVersion: resultPublications.currentVersion,
+      examinationId: resultPublications.examinationId,
+      examinationName: examinations.name,
+    })
+    .from(resultPublications)
+    .innerJoin(
+      examinations,
+      and(
+        eq(examinations.schoolId, resultPublications.schoolId),
+        eq(examinations.id, resultPublications.examinationId),
+      ),
+    )
+    .where(
+      and(
+        eq(resultPublications.schoolId, schoolId),
+        eq(resultPublications.academicYearId, academicYearId),
+        eq(resultPublications.publicationType, 'EXAM_CLASS'),
+        eq(resultPublications.status, 'PUBLISHED'),
+        sql`${resultPublications.currentSnapshotVersionId} is not null`,
+        sql`${resultPublications.examinationId} is not null`,
+      ),
+    );
+
+  const sources: OverallExamSource[] = [];
+  for (const pub of pubs) {
+    if (!pub.snapshotVersionId || !pub.examinationId) continue;
+    const [hasClass] = await tx
+      .select({ id: publishedResultSnapshots.id })
+      .from(publishedResultSnapshots)
+      .where(
+        and(
+          eq(publishedResultSnapshots.schoolId, schoolId),
+          eq(publishedResultSnapshots.snapshotVersionId, pub.snapshotVersionId),
+          eq(publishedResultSnapshots.classId, classId),
+        ),
+      )
+      .limit(1);
+    if (!hasClass) continue;
+    const [version] = await tx
+      .select({ checksum: resultSnapshotVersions.checksum })
+      .from(resultSnapshotVersions)
+      .where(
+        and(
+          eq(resultSnapshotVersions.schoolId, schoolId),
+          eq(resultSnapshotVersions.id, pub.snapshotVersionId),
+        ),
+      )
+      .limit(1);
+    if (!version?.checksum) continue;
+    sources.push({
+      publicationId: pub.publicationId,
+      snapshotVersionId: pub.snapshotVersionId,
+      version: pub.currentVersion,
+      checksum: version.checksum,
+      examinationId: pub.examinationId,
+      examinationName: pub.examinationName,
+    });
+  }
+
+  sources.sort((a, b) => a.examinationName.localeCompare(b.examinationName, undefined, { numeric: true }));
+  return sources;
+}
+
+async function syncOverallSnapshotsForExamPublish(
+  tx: DbExecutor,
+  args: {
+    schoolId: string;
+    academicYearId: string;
+    examId: string;
+    examName: string;
+    actorId: string;
+    now: Date;
+    classes: ExamResultData['classes'];
+  },
+): Promise<void> {
+  for (const classEntry of args.classes) {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`publication:${args.schoolId}:OVERALL_CLASS:${args.academicYearId}:${classEntry.classId}`}, 0))`,
+    );
+
+    let publication = await repo.findPublicationByScope(
+      args.schoolId,
+      {
+        publicationType: 'OVERALL_CLASS',
+        academicYearId: args.academicYearId,
+        examinationId: null,
+        classId: classEntry.classId,
+      },
+      tx,
+    );
+    if (!publication) {
+      const [inserted] = await tx
+        .insert(resultPublications)
+        .values({
+          schoolId: args.schoolId,
+          academicYearId: args.academicYearId,
+          publicationType: 'OVERALL_CLASS',
+          examinationId: null,
+          classId: classEntry.classId,
+          createdBy: args.actorId,
+          status: 'UNPUBLISHED',
+        })
+        .returning();
+      publication = inserted!;
+    }
+
+    const sources = await listOverallExamSources(tx, args.schoolId, args.academicYearId, classEntry.classId);
+    if (sources.length === 0) continue;
+
+    const sourceRows = await Promise.all(
+      sources.map(async (source) => {
+        const rows = await tx
+          .select()
+          .from(publishedResultSnapshots)
+          .where(
+            and(
+              eq(publishedResultSnapshots.schoolId, args.schoolId),
+              eq(publishedResultSnapshots.snapshotVersionId, source.snapshotVersionId),
+              eq(publishedResultSnapshots.classId, classEntry.classId),
+            ),
+          );
+        return { source, rows };
+      }),
+    );
+
+    type OverallAgg = {
+      studentId: string;
+      studentName: string;
+      rollNumber: string;
+      examResults: Array<Record<string, unknown>>;
+      totalObtainedHundredths: number;
+      totalFullHundredths: number;
+      subjectMap: Map<string, { subjectId: string; name: string; fullMarksHundredths: number; obtainedHundredths: number; included: boolean }>;
+      anyFail: boolean;
+    };
+    const byStudent = new Map<string, OverallAgg>();
+    for (const { source, rows } of sourceRows) {
+      for (const row of rows) {
+        const existing = byStudent.get(row.studentId) ?? {
+          studentId: row.studentId,
+          studentName: row.studentName,
+          rollNumber: row.rollNumber,
+          examResults: [] as Array<Record<string, unknown>>,
+          totalObtainedHundredths: 0,
+          totalFullHundredths: 0,
+          subjectMap: new Map<string, { subjectId: string; name: string; fullMarksHundredths: number; obtainedHundredths: number; included: boolean }>(),
+          anyFail: false,
+        };
+        // keep latest non-empty name/roll
+        existing.studentName = row.studentName || existing.studentName;
+        existing.rollNumber = row.rollNumber || existing.rollNumber;
+
+        const totalObtained = numberValue(row.totalObtained);
+        const totalFull = numberValue(row.totalFull);
+        existing.totalObtainedHundredths += Math.round(totalObtained * 100);
+        existing.totalFullHundredths += Math.round(totalFull * 100);
+        if (row.resultStatus === 'FAIL') existing.anyFail = true;
+        existing.examResults.push({
+          examinationId: source.examinationId,
+          examinationName: source.examinationName,
+          totalObtained,
+          totalFull,
+          percentage: numberValue(row.percentage),
+          grade: row.grade ?? null,
+          resultStatus: row.resultStatus,
+          rank: row.rank ?? null,
+        });
+
+        const subjects = (row.subjectResults as Array<Record<string, unknown>>) ?? [];
+        for (const subject of subjects) {
+          const subjectId = String(subject.subjectId ?? '');
+          if (!subjectId) continue;
+          const prev = existing.subjectMap.get(subjectId) ?? {
+            subjectId,
+            name: String(subject.name ?? ''),
+            fullMarksHundredths: 0,
+            obtainedHundredths: 0,
+            included: false,
+          };
+          const included = Boolean(subject.includedInAggregate);
+          const fullMarks = numberValue(subject.fullMarks as number | string | null | undefined);
+          const obtained = subject.obtained === null || subject.obtained === undefined
+            ? null
+            : numberValue(subject.obtained as number | string | null | undefined);
+          if (included) {
+            prev.included = true;
+            prev.fullMarksHundredths += Math.round(fullMarks * 100);
+            prev.obtainedHundredths += Math.round((obtained ?? 0) * 100);
+          }
+          prev.name = String(subject.name ?? prev.name);
+          existing.subjectMap.set(subjectId, prev);
+        }
+
+        byStudent.set(row.studentId, existing);
+      }
+    }
+
+    const overallBands = classEntry.data.overallBands;
+    const calculated: CalculatedStudent[] = [];
+    for (const agg of byStudent.values()) {
+      const totalObtained = roundScaled(agg.totalObtainedHundredths / 100, 'HALF_UP', 2);
+      const totalFull = roundScaled(agg.totalFullHundredths / 100, 'HALF_UP', 2);
+      const percentageRaw = totalFull > 0 ? (totalObtained / totalFull) * 100 : 0;
+      const percentage = roundScaled(percentageRaw, 'HALF_UP', 2);
+      const band = overallBands.length > 0 ? bandForPercentage(overallBands, percentage) : null;
+      const grade = band?.grade ?? gradeForPercentage(overallBands, percentage);
+      const gradePoint = band?.gradePoint ?? null;
+      const resultStatus: 'PASS' | 'FAIL' = agg.anyFail || (band ? !band.isPass : percentage < EXAM_RESULT_RULES.subjectPass.minPercentage)
+        ? 'FAIL'
+        : 'PASS';
+
+      const subjectResults = [...agg.subjectMap.values()]
+        .filter((s) => s.included)
+        .map((s) => {
+          const fullMarks = roundScaled(s.fullMarksHundredths / 100, 'HALF_UP', 2);
+          const obtained = roundScaled(s.obtainedHundredths / 100, 'HALF_UP', 2);
+          const pct = fullMarks > 0 ? roundScaled((obtained / fullMarks) * 100, 'HALF_UP', 2) : 0;
+          const sBand = overallBands.length > 0 ? bandForPercentage(overallBands, pct) : null;
+          return {
+            subjectId: s.subjectId,
+            name: s.name,
+            fullMarks,
+            obtained,
+            percentage: pct,
+            grade: sBand?.grade ?? null,
+            gradePoint: sBand?.gradePoint ?? null,
+            outcome: sBand ? (sBand.isPass ? 'PASS' : 'FAIL') : (pct >= EXAM_RESULT_RULES.subjectPass.minPercentage ? 'PASS' : 'FAIL'),
+            includedInAggregate: true,
+            isOptional: false,
+            evaluations: [],
+            components: [],
+          };
+        });
+
+      calculated.push({
+        classId: classEntry.classId,
+        studentId: agg.studentId,
+        studentName: agg.studentName,
+        rollNumber: agg.rollNumber,
+        result: {
+          subjects: subjectResults as any,
+          totalFull,
+          totalObtained,
+          percentage,
+          percentageRaw,
+          grade,
+          gradePoint,
+          resultStatus,
+          includedSubjects: subjectResults.length,
+          absentSubjects: 0,
+          exemptedSubjects: 0,
+          policyVersion: EXAM_RESULT_RULES.version,
+        },
+        rank: null,
+        rankTied: false,
+      });
+    }
+
+    assignPercentageRanks(calculated);
+
+    // clear existing in-flight for this overall publication
+    const inFlight = await tx
+      .select({ id: resultSnapshotVersions.id })
+      .from(resultSnapshotVersions)
+      .where(
+        and(
+          eq(resultSnapshotVersions.schoolId, args.schoolId),
+          eq(resultSnapshotVersions.publicationId, publication.id),
+          inArray(resultSnapshotVersions.status, ['STAGING', 'READY'] as any),
+        ),
+      );
+    for (const version of inFlight) {
+      await tx.delete(publishedResultSnapshots).where(
+        and(
+          eq(publishedResultSnapshots.schoolId, args.schoolId),
+          eq(publishedResultSnapshots.snapshotVersionId, version.id),
+        ),
+      );
+      await tx.delete(resultSnapshotClassSummaries).where(
+        and(
+          eq(resultSnapshotClassSummaries.schoolId, args.schoolId),
+          eq(resultSnapshotClassSummaries.snapshotVersionId, version.id),
+        ),
+      );
+      await tx.delete(resultSnapshotSubjectStatistics).where(
+        and(
+          eq(resultSnapshotSubjectStatistics.schoolId, args.schoolId),
+          eq(resultSnapshotSubjectStatistics.snapshotVersionId, version.id),
+        ),
+      );
+      await tx.delete(resultSnapshotSources).where(
+        and(
+          eq(resultSnapshotSources.schoolId, args.schoolId),
+          eq(resultSnapshotSources.overallSnapshotVersionId, version.id),
+        ),
+      );
+      await tx.delete(resultSnapshotVersions).where(
+        and(
+          eq(resultSnapshotVersions.schoolId, args.schoolId),
+          eq(resultSnapshotVersions.id, version.id),
+        ),
+      );
+    }
+
+    const versionNumber = (publication.currentVersion ?? 0) + 1;
+    const [insertedVersion] = await tx
+      .insert(resultSnapshotVersions)
+      .values({
+        schoolId: args.schoolId,
+        publicationId: publication.id,
+        version: versionNumber,
+        snapshotDataVersion: 1,
+        status: 'STAGING',
+        calculationConfig: {
+          algorithmVersion: 1,
+          publicationType: 'OVERALL_CLASS',
+          academicYearId: args.academicYearId,
+          classId: classEntry.classId,
+          sourceExamIds: sources.map((s) => s.examinationId),
+        },
+        gradingSnapshot: classEntry.data.gradingSnapshot,
+        disclosureSnapshot: DEFAULT_DISCLOSURE,
+        sourceSnapshotReferences: sources.map((s) => ({
+          examinationId: s.examinationId,
+          examinationName: s.examinationName,
+          publicationId: s.publicationId,
+          snapshotVersionId: s.snapshotVersionId,
+          version: s.version,
+          checksum: s.checksum,
+        })),
+        totalStudents: calculated.length,
+        sourceRevision: sha256Hex(JSON.stringify(sources.map((s) => `${s.publicationId}:${s.snapshotVersionId}:${s.checksum}`))),
+        checksum: null,
+        generatedAt: args.now,
+        generatedBy: args.actorId,
+      })
+      .returning();
+    if (!insertedVersion) continue;
+
+    const snapshotRows = calculated.map((row) => ({
+      schoolId: args.schoolId,
+      publicationId: publication!.id,
+      snapshotVersionId: insertedVersion.id,
+      studentId: row.studentId,
+      classId: classEntry.classId,
+      studentName: row.studentName,
+      rollNumber: row.rollNumber,
+      subjectResults: row.result.subjects,
+      examResults: byStudent.get(row.studentId)?.examResults ?? [],
+      totalObtained: numericString(row.result.totalObtained, 2),
+      totalFull: numericString(row.result.totalFull, 2),
+      percentage: numericString(row.result.percentage, 2),
+      percentageUnrounded: numericString(row.result.percentageRaw, 6),
+      grade: row.result.grade,
+      gradePoint: row.result.gradePoint === null ? null : numericString(row.result.gradePoint, 2),
+      resultStatus: row.result.resultStatus,
+      rank: row.rank,
+      rankTied: row.rankTied,
+      includedSubjects: row.result.includedSubjects,
+      absentSubjects: row.result.absentSubjects,
+      exemptedSubjects: row.result.exemptedSubjects,
+      promotionStatus: null,
+      remarks: null,
+    }));
+
+    if (snapshotRows.length > 0) {
+      await tx.insert(publishedResultSnapshots).values(snapshotRows);
+    }
+
+    const summary = (() => {
+      const percentages = calculated.map((r) => r.result.percentage);
+      const passed = calculated.filter((r) => r.result.resultStatus === 'PASS').length;
+      const failed = calculated.filter((r) => r.result.resultStatus === 'FAIL').length;
+      const average = percentages.length ? percentages.reduce((s, v) => s + v, 0) / percentages.length : null;
+      const gradeDistribution: Record<string, number> = {};
+      for (const r of calculated) {
+        const g = r.result.grade ?? 'UNGRADED';
+        gradeDistribution[g] = (gradeDistribution[g] ?? 0) + 1;
+      }
+      return {
+        totalStudents: calculated.length,
+        appearedStudents: calculated.length,
+        passedStudents: passed,
+        failedStudents: failed,
+        absentStudents: 0,
+        promotedStudents: 0,
+        retainedStudents: 0,
+        passPercentage: calculated.length ? Number(((passed / calculated.length) * 100).toFixed(2)) : null,
+        averagePercentage: average === null ? null : Number(average.toFixed(2)),
+        highestPercentage: percentages.length ? Number(Math.max(...percentages).toFixed(2)) : null,
+        lowestPercentage: percentages.length ? Number(Math.min(...percentages).toFixed(2)) : null,
+        gradeDistribution,
+      };
+    })();
+
+    await tx.insert(resultSnapshotClassSummaries).values({
+      schoolId: args.schoolId,
+      snapshotVersionId: insertedVersion.id,
+      classId: classEntry.classId,
+      totalStudents: summary.totalStudents,
+      appearedStudents: summary.appearedStudents,
+      passedStudents: summary.passedStudents,
+      failedStudents: summary.failedStudents,
+      absentStudents: summary.absentStudents,
+      promotedStudents: summary.promotedStudents,
+      retainedStudents: summary.retainedStudents,
+      passPercentage: summary.passPercentage === null ? null : numericString(summary.passPercentage, 2),
+      averagePercentage: summary.averagePercentage === null ? null : numericString(summary.averagePercentage, 2),
+      highestPercentage: summary.highestPercentage === null ? null : numericString(summary.highestPercentage, 2),
+      lowestPercentage: summary.lowestPercentage === null ? null : numericString(summary.lowestPercentage, 2),
+      gradeDistribution: summary.gradeDistribution,
+    });
+
+    const checksum = sha256Hex(
+      JSON.stringify(
+        snapshotRows
+          .map((row) => ({
+            classId: row.classId,
+            studentId: row.studentId,
+            rollNumber: row.rollNumber,
+            totalObtained: row.totalObtained,
+            totalFull: row.totalFull,
+            percentage: row.percentage,
+            grade: row.grade,
+            resultStatus: row.resultStatus,
+            rank: row.rank,
+            exams: row.examResults,
+            subjects: row.subjectResults,
+          }))
+          .sort((a, b) => String(a.studentId).localeCompare(String(b.studentId))),
+      ),
+    );
+    await tx
+      .update(resultSnapshotVersions)
+      .set({ checksum })
+      .where(
+        and(
+          eq(resultSnapshotVersions.schoolId, args.schoolId),
+          eq(resultSnapshotVersions.id, insertedVersion.id),
+        ),
+      );
+
+    await tx.insert(resultSnapshotSources).values(
+      sources.map((s) => ({
+        schoolId: args.schoolId,
+        overallPublicationId: publication!.id,
+        overallSnapshotVersionId: insertedVersion.id,
+        sourceExaminationId: s.examinationId,
+        sourcePublicationId: s.publicationId,
+        sourceSnapshotVersionId: s.snapshotVersionId,
+        sourceVersion: s.version,
+        sourceChecksum: s.checksum,
+      })),
+    );
+
+    // supersede old active overall version
+    if (publication.currentSnapshotVersionId && publication.currentSnapshotVersionId !== insertedVersion.id) {
+      await tx
+        .update(resultSnapshotVersions)
+        .set({ status: 'SUPERSEDED', supersededAt: args.now })
+        .where(
+          and(
+            eq(resultSnapshotVersions.schoolId, args.schoolId),
+            eq(resultSnapshotVersions.id, publication.currentSnapshotVersionId),
+            eq(resultSnapshotVersions.status, 'ACTIVE'),
+          ),
+        );
+    }
+
+    await tx
+      .update(resultSnapshotVersions)
+      .set({ status: 'ACTIVE', checksum, activatedAt: args.now, activatedBy: args.actorId })
+      .where(and(eq(resultSnapshotVersions.schoolId, args.schoolId), eq(resultSnapshotVersions.id, insertedVersion.id)));
+
+    await tx
+      .update(resultPublications)
+      .set({
+        status: 'PUBLISHED',
+        currentVersion: versionNumber,
+        currentSnapshotVersionId: insertedVersion.id,
+        staleSource: false,
+        staleDetectedAt: null,
+        staleReason: null,
+        firstPublishedAt: publication.firstPublishedAt ?? args.now,
+        lastPublishedAt: args.now,
+        lastPublishedBy: args.actorId,
+      })
+      .where(and(eq(resultPublications.schoolId, args.schoolId), eq(resultPublications.id, publication.id)));
+  }
+}
+
 export async function publishExamClass(
   auth: AuthContext,
   input: PublishInput,
@@ -2125,6 +2636,17 @@ export async function publishExamClass(
       .update(examinations)
       .set({ status: 'LOCKED' })
       .where(and(eq(examinations.schoolId, schoolId), eq(examinations.id, examinationId)));
+
+    await syncOverallSnapshotsForExamPublish(tx, {
+      schoolId,
+      academicYearId: input.academicYearId,
+      examId: examinationId,
+      examName: data.exam.examName,
+      actorId: auth.user.id,
+      now,
+      classes: data.classes,
+    });
+
     return result;
   });
   await invalidatePublicResultsCache();

@@ -2,19 +2,29 @@ import { roundScaled } from './result.calculator.js';
 
 interface RankableStudent {
   result: { percentage: number };
+  rollNumber?: string | null;
+  studentId?: string;
   rank: number | null;
   rankTied: boolean;
 }
 
+function compareRollNumber(a: string | null | undefined, b: string | null | undefined): number {
+  const left = (a ?? '').trim();
+  const right = (b ?? '').trim();
+  if (!left && !right) return 0;
+  if (!left) return 1;
+  if (!right) return -1;
+  return left.localeCompare(right, undefined, { numeric: true, sensitivity: 'base' });
+}
+
 /**
- * Competition ranking for a class snapshot.
+ * Unique ranking for a class snapshot.
  *
- * The only ranking key is the overall percentage, rounded HALF_UP to two
- * decimals. Every calculated student is ranked (PASS and FAIL alike); equal
- * percentages share a rank (1, 2, 2, 4) and are flagged as tied. Callers keep
- * their own display order (roll number), so ranking never depends on totals or
- * roster order. Ranks are stored on the immutable snapshot and never derived
- * from live marks at read time.
+ * Ranking key: overall percentage rounded HALF_UP to two decimals (desc),
+ * then roll number ascending (numeric-aware). Every calculated student is
+ * ranked (PASS and FAIL alike) and no two students share a rank. Ranks are
+ * stored on the immutable snapshot and never derived from live marks at read
+ * time.
  */
 export function assignPercentageRanks<T extends RankableStudent>(students: T[]): void {
   const ordered = students
@@ -22,16 +32,15 @@ export function assignPercentageRanks<T extends RankableStudent>(students: T[]):
       student,
       percentage: roundScaled(student.result.percentage, 'HALF_UP', 2),
     }))
-    .sort((a, b) => b.percentage - a.percentage);
+    .sort((a, b) => {
+      if (b.percentage !== a.percentage) return b.percentage - a.percentage;
+      const byRoll = compareRollNumber(a.student.rollNumber, b.student.rollNumber);
+      if (byRoll !== 0) return byRoll;
+      return String(a.student.studentId ?? '').localeCompare(String(b.student.studentId ?? ''));
+    });
 
-  const counts = new Map<number, number>();
-  for (const entry of ordered) {
-    counts.set(entry.percentage, (counts.get(entry.percentage) ?? 0) + 1);
-  }
   ordered.forEach((entry, index) => {
-    const previous = index > 0 ? ordered[index - 1]! : null;
-    entry.student.rank =
-      previous && previous.percentage === entry.percentage ? previous.student.rank : index + 1;
-    entry.student.rankTied = (counts.get(entry.percentage) ?? 0) > 1;
+    entry.student.rank = index + 1;
+    entry.student.rankTied = false;
   });
 }
