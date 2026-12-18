@@ -23,6 +23,7 @@ function previewFromSnapshot(
   rows: SnapshotRow[],
   examId: string,
   classId: string,
+  options: { examName?: string; policyVersion?: number } = {},
 ) {
   const studentRows = rows.map((row) => {
     const subjects = (row.subjectResults as Array<Record<string, unknown>>).map((subject) => ({
@@ -73,16 +74,17 @@ function previewFromSnapshot(
         includedSubjects: row.includedSubjects,
         absentSubjects: row.absentSubjects,
         exemptedSubjects: row.exemptedSubjects,
-        policyVersion: publication.version.version,
+        policyVersion: options.policyVersion ?? publication.version.version,
       },
     };
   });
 
   return {
     examId,
+    ...(options.examName ? { examName: options.examName } : {}),
     classId,
     className: publication.className,
-    policyVersion: publication.version.version,
+    policyVersion: options.policyVersion ?? publication.version.version,
     udiseCode: publication.udiseCode ?? null,
     rows: studentRows,
     summary: {
@@ -135,21 +137,46 @@ export async function getExamPrintableSheets(
   return previewFromSnapshot(data.publication, data.rows, input.examinationId, input.classId);
 }
 
+/**
+ * Overall sheets are assembled from two frozen sources: the OVERALL_CLASS
+ * snapshot supplies the authoritative aggregate (rank, percentage, grade and
+ * status), while its stored source snapshot references supply the exam-wise
+ * rows printed as columns. No live marks and no exam-wide print route are used.
+ */
 export async function getOverallPrintableSheets(
   auth: AuthContext,
   input: { academicYearId: string | undefined; classId: string },
 ) {
   const data = await printableData(auth, { ...input, examinationId: null });
-  if (!data) {
-    return {
-      examId: 'OVERALL',
-      classId: input.classId,
-      className: '',
-      policyVersion: 0,
-      udiseCode: auth.school.udiseCode ?? null,
-      rows: [],
-      summary: { students: 0, complete: 0, incomplete: 0 },
-    };
-  }
-  return previewFromSnapshot(data.publication, data.rows, 'OVERALL', input.classId);
+  if (!data || data.rows.length === 0) return [];
+
+  const overall = previewFromSnapshot(data.publication, data.rows, 'OVERALL', input.classId, {
+    examName: 'Overall (Annual)',
+  });
+  const references = data.publication.version.sourceSnapshotReferences ?? [];
+  const exams = await Promise.all(
+    references.map(async (reference) => {
+      const examinationId =
+        typeof reference.examinationId === 'string' ? reference.examinationId : '';
+      const snapshotVersionId =
+        typeof reference.snapshotVersionId === 'string' ? reference.snapshotVersionId : '';
+      const examinationName =
+        typeof reference.examinationName === 'string' ? reference.examinationName : '';
+      const sourcePolicyVersion =
+        typeof reference.version === 'number' ? reference.version : undefined;
+      if (!examinationId || !snapshotVersionId) return null;
+      const rows = await repo.listSnapshotRows(
+        auth.user.schoolId,
+        snapshotVersionId,
+        input.classId,
+      );
+      if (rows.length === 0) return null;
+      return previewFromSnapshot(data.publication, rows, examinationId, input.classId, {
+        examName: examinationName || undefined,
+        policyVersion: sourcePolicyVersion,
+      });
+    }),
+  );
+
+  return [overall, ...exams.filter((exam) => exam !== null)];
 }
