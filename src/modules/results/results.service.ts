@@ -2320,12 +2320,6 @@ async function syncOverallSnapshotsForExamPublish(
           eq(resultSnapshotSubjectStatistics.snapshotVersionId, version.id),
         ),
       );
-      await tx.delete(resultSnapshotSources).where(
-        and(
-          eq(resultSnapshotSources.schoolId, args.schoolId),
-          eq(resultSnapshotSources.overallSnapshotVersionId, version.id),
-        ),
-      );
       await tx.delete(resultSnapshotVersions).where(
         and(
           eq(resultSnapshotVersions.schoolId, args.schoolId),
@@ -2472,19 +2466,6 @@ async function syncOverallSnapshotsForExamPublish(
         ),
       );
 
-    await tx.insert(resultSnapshotSources).values(
-      sources.map((s) => ({
-        schoolId: args.schoolId,
-        overallPublicationId: publication!.id,
-        overallSnapshotVersionId: insertedVersion.id,
-        sourceExaminationId: s.examinationId,
-        sourcePublicationId: s.publicationId,
-        sourceSnapshotVersionId: s.snapshotVersionId,
-        sourceVersion: s.version,
-        sourceChecksum: s.checksum,
-      })),
-    );
-
     // supersede old active overall version
     if (publication.currentSnapshotVersionId && publication.currentSnapshotVersionId !== insertedVersion.id) {
       await tx
@@ -2533,7 +2514,7 @@ export async function publishExamClass(
   }
   const examinationId = input.examinationId;
   const schoolId = auth.user.schoolId;
-  const result = await db.transaction(async (tx) => {
+  const txResult = await db.transaction(async (tx) => {
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`publication:${schoolId}:EXAM_CLASS:${examinationId}`}, 0))`,
     );
@@ -2637,18 +2618,31 @@ export async function publishExamClass(
       .set({ status: 'LOCKED' })
       .where(and(eq(examinations.schoolId, schoolId), eq(examinations.id, examinationId)));
 
-    await syncOverallSnapshotsForExamPublish(tx, {
-      schoolId,
-      academicYearId: input.academicYearId,
-      examId: examinationId,
-      examName: data.exam.examName,
-      actorId: auth.user.id,
-      now,
-      classes: data.classes,
-    });
-
-    return result;
+    return { result, data, now };
   });
+
+  try {
+    await db.transaction(async (tx) => {
+      await syncOverallSnapshotsForExamPublish(tx, {
+        schoolId,
+        academicYearId: input.academicYearId,
+        examId: examinationId,
+        examName: txResult.data.exam.examName,
+        actorId: auth.user.id,
+        now: txResult.now,
+        classes: txResult.data.classes,
+      });
+    });
+  } catch (error) {
+    // Exam publish already succeeded; overall snapshot sync should not block it.
+    console.error('Failed to sync overall snapshot after exam publish', {
+      schoolId,
+      examinationId,
+      error,
+    });
+  }
+
+  const result = txResult.result;
   await invalidatePublicResultsCache();
   return result;
 }
