@@ -263,6 +263,36 @@ export async function listSchemes(
   return { schemes, bands };
 }
 
+export async function findDefaultGradingScheme(
+  schoolId: string,
+  executor?: DbExecutor,
+) {
+  const dbx = executorOrDefault(executor);
+  const [scheme] = await dbx
+    .select()
+    .from(gradingSchemes)
+    .where(
+      and(
+        eq(gradingSchemes.schoolId, schoolId),
+        eq(gradingSchemes.isDefault, true),
+        eq(gradingSchemes.status, 'ACTIVE'),
+      ),
+    )
+    .limit(1);
+  if (!scheme) return null;
+  const bands = await dbx
+    .select()
+    .from(gradingSchemeBands)
+    .where(
+      and(
+        eq(gradingSchemeBands.schoolId, schoolId),
+        eq(gradingSchemeBands.gradingSchemeId, scheme.id),
+      ),
+    )
+    .orderBy(asc(gradingSchemeBands.sortOrder), desc(gradingSchemeBands.minPercentage));
+  return { scheme, bands };
+}
+
 export async function listMarksheetsForClass(
   schoolId: string,
   examinationId: string,

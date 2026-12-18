@@ -354,7 +354,10 @@ async function loadExamData(
   const components = await repo.listComponents(schoolId, configIds, executor);
   const orderedSubjectRows = orderSubjectRows(subjectRows, components);
   const schemeIds = [...new Set(orderedSubjectRows.map((row) => row.config.gradingSchemeId))];
-  const { schemes, bands } = await repo.listSchemes(schoolId, schemeIds, executor);
+  const [{ schemes, bands }, defaultScheme] = await Promise.all([
+    repo.listSchemes(schoolId, schemeIds, executor),
+    repo.findDefaultGradingScheme(schoolId, executor),
+  ]);
   const schemeMap = new Map(schemes.map((scheme) => [scheme.id, scheme]));
 
   const sheets = await repo.listMarksheetsForClass(
@@ -502,9 +505,11 @@ async function loadExamData(
   for (const subject of subjects) {
     gradingBandsBySubject[subject.subjectId] = bandsForSubject(bands, subject.gradingSchemeId);
   }
-  const overallBands = subjects.length > 0
-    ? bandsForSubject(bands, subjects[0]!.gradingSchemeId)
-    : [];
+  const overallBands = defaultScheme?.bands?.length
+    ? bandsForSubject(defaultScheme.bands, defaultScheme.scheme.id)
+    : subjects.length > 0
+      ? bandsForSubject(bands, subjects[0]!.gradingSchemeId)
+      : [];
 
   const incompleteStudents: IncompleteStudent[] = [];
   const calculated: CalculatedStudent[] = [];
@@ -682,7 +687,7 @@ async function loadExamData(
   const unverifiedMarksheets = marksheetIssues.filter((issue) => issue.status === 'SUBMITTED').length;
 
   const gradingSnapshot = {
-    overallSchemeId: subjects[0]?.gradingSchemeId ?? null,
+    overallSchemeId: defaultScheme?.scheme.id ?? subjects[0]?.gradingSchemeId ?? null,
     overallBands,
     bySubject: subjects.map((subject) => ({
       subjectId: subject.subjectId,
@@ -1152,10 +1157,11 @@ export async function getClassResultSheet(
     scope.classId,
   );
   const configIds = subjectRows.map((row) => row.config.id);
-  const [components, schemeData, sheets] = await Promise.all([
+  const [components, schemeData, sheets, defaultScheme] = await Promise.all([
     repo.listComponents(schoolId, configIds),
     repo.listSchemes(schoolId, [...new Set(subjectRows.map((row) => row.config.gradingSchemeId))]),
     repo.listMarksheetsForClass(schoolId, scope.examinationId, scope.classId),
+    repo.findDefaultGradingScheme(schoolId),
   ]);
   const orderedSubjectRows = orderSubjectRows(subjectRows, components);
   const sheetsByConfig = new Map<string, typeof sheets>();
@@ -1193,9 +1199,11 @@ export async function getClassResultSheet(
       subject.gradingSchemeId,
     );
   }
-  const overallBands = subjects.length > 0
-    ? gradingBandsBySubject[subjects[0]!.subjectId] ?? []
-    : [];
+  const overallBands = defaultScheme?.bands?.length
+    ? bandsForSubject(defaultScheme.bands, defaultScheme.scheme.id)
+    : subjects.length > 0
+      ? gradingBandsBySubject[subjects[0]!.subjectId] ?? []
+      : [];
 
   const studentMap = new Map<
     string,
